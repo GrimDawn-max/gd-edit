@@ -851,10 +851,16 @@
   (println x)
   x)
 
-(defn fetch-url 
+(def user-agent
+  "How gd-edit names itself to the sites it fetches from, so their owners can tell it apart from scrapers.
+  \"gd-edit/0.2.468 (+https://github.com/GrimDawn-max/gd-edit)\"; \"gd-edit/dev\" when run from source."
+  (let [version (some-> (io/resource "build.edn") slurp edn/read-string :version (str/replace #"^v" ""))]
+    (format "gd-edit/%s (+https://github.com/GrimDawn-max/gd-edit)" (or version "dev"))))
+
+(defn fetch-url
   [url-str]
   (let [response (clj-http.client/get url-str
-                                      {:headers {"User-Agent" "curl/7.43.0"}})]
+                                      {:headers {"User-Agent" user-agent}})]
     (if (not= (response :status) 200)
       (throw (IOException. (str "Got response status:" (response :status))))
 

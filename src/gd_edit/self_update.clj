@@ -10,7 +10,7 @@
   ;; Bounded on purpose. This runs at startup, and an unreachable or captive
   ;; network must not leave the check hanging around for the life of the session.
   (let [response (client/get url-str
-                             {:headers {"User-Agent" "curl/7.43.0"}
+                             {:headers {"User-Agent" u/user-agent}
                               :connection-timeout 3000
                               :socket-timeout 3000})]
     (if (not= (response :status) 200)
