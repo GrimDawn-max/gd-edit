@@ -191,7 +191,9 @@ See [`make-char`](commands.md#make-char).
 ### Can I change quest choices?
 
 No. Quest progress is stored separately from the character, in `quests.gdd`, and
-gd-edit does not edit it.
+gd-edit does not edit it. A character built with `make-char` does come with quest
+progress, from the template it starts from — see
+[Quest progress and factions](commands.md#quest-progress-and-factions).
 
 ---
 

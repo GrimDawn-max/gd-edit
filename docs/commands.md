@@ -429,8 +429,28 @@ change where it starts: it stays wherever the template last stood, which is the
 Forgotten Gods town. Unlocking the gates leaves the choice with you — travel to
 Kurnhold, or anywhere else, once and the game starts you there from then on.
 
-Nothing else about the character's progress is touched. Quests are not completed
-and shrines are not restored; `set shrines/0 all` does the latter if you want it.
+Shrines are not restored; `set shrines/0 all` does that if you want it.
+
+### Quest progress and factions
+
+A built character is not empty: `make-char` starts from a template character
+packed into gd-edit and writes the build into it, so the new character has the
+template's quest progress and map. That progress includes the Fangs of Asterkarn
+and the secret quests the Celestial bosses ask for, so a build can go straight to
+testing against them, the Temple of N'erf included. The expansion's map is
+revealed on Ultimate.
+
+Every faction starts at 0, which the game shows as Tolerated, so no faction
+choices are made for the build. A
+build that depends on one — a faction item, or a choice between two factions —
+sets it afterwards:
+
+```
+show faction-values
+set faction-values/<index>/faction-value 25000
+```
+
+25000 is Revered; a negative value makes the faction hostile.
 
 `--max-rolls` gives every equipped item the best seed it can have. Without it,
 each item gets a random seed — a legitimate item, but an average one. Each item
