@@ -193,7 +193,7 @@
       ;; :edited say an item was made or changed, not that its seed was picked
       ;; for its roll -- a seed typed in with `set` may be one find-seed gave
       ;; under the old engine -- so those still go through detection.
-      (and entry (chosen (:action entry)) (= (:engine entry) item-stats/current-engine))
+      (and entry (chosen (:action entry)) (item-stats/same-as-current (:engine entry)))
       (result item :up-to-date :how (:action entry))
 
       (and entry (#{:make-char-max :find-seed-max :update-char} (:action entry)))

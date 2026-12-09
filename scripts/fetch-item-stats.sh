@@ -19,8 +19,9 @@ set -euo pipefail
 # deliberately, and re-run the test suite -- the seed search is fitted to this
 # engine's draw order, so a change here can move every rolled item value.
 #
-# 7ffa382 is the fork's roll-order-fixes branch: draw order and chance/armour/
-# off-hand rules measured against in-game tooltips (1,531 values). Until
+# 0eda790 is the fork's roll-order-fixes branch: draw order and chance/armour/
+# off-hand rules measured against in-game tooltips (1,531 values), and fields
+# written as zero ignored. Until
 # upstream takes it, only the fork has this commit, which is why the fork is
 # tried first below.
 PINNED_SHA="0eda790a68723b1825af6604b9f9525c03ca303d"
