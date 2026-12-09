@@ -19,6 +19,7 @@
   runs unchanged without it and simply shows the unrolled values as it always
   did. See packaging/common/THIRD-PARTY.txt for the terms it is published under."
   (:require [gd-edit.db-utils :as dbu]
+            [clojure.string :as str]
             [gd-edit.utils :as u]))
 
 (def engines
@@ -139,13 +140,13 @@
   [seed]
   (Integer/toUnsignedLong (int seed)))
 
-(defn rolled-stats
-  "Field -> rolled value for `item`, or nil if it cannot be computed.
+(defn rolled-entries
+  "Every line the engine rolls for `item`, as maps, or nil if it cannot.
 
-  Returns nil rather than throwing for anything unexpected: a missing engine, a
-  basename with no matching record, or a record the engine chokes on. A summary
-  that silently falls back to ranges is a great deal better than one that cannot
-  be printed at all."
+  {:field :value} for a plain stat; a proc -- \"N% Chance of ...\" -- carries
+  :chance, and :max and :duration when it has them, under the bare stem of its
+  fields (offensiveSlowFire); a conversion carries :in and :out. Nil rather than
+  a throw for anything unexpected, as rolled-stats explains."
   [item]
   (when-let [calc (calculator-for *engine*)]
     (try
@@ -160,24 +161,40 @@
                                  (affix :prefix-name)
                                  (affix :suffix-name)
                                  (unsigned-seed (:seed item))
-                                 (affix :modifier-name)]))]
-          ;; One value per field. The engine also lists a "N% Chance of ..."
-          ;; line on its own and every damage-conversion pair with its types;
-          ;; neither belongs in this map -- a proc is not part of the total, and
-          ;; a second conversion pair under the same field would overwrite the
-          ;; first pair's value with its own. So procs are skipped and the
-          ;; first entry for a field is kept.
-          (reduce (fn [m e]
-                    (let [f (.get (.getField (class e) "field") e)
-                          proc? (some-> (try (.getField (class e) "chance")
-                                             (catch NoSuchFieldException _ nil))
-                                        (.get e))]
-                      (if (or proc? (contains? m f))
-                        m
-                        (assoc m f (.get (.getField (class e) "value") e)))))
-                  {} entries)))
+                                 (affix :modifier-name)]))
+              fget (fn [e f] (try (.get (.getField (class e) f) e)
+                                  (catch NoSuchFieldException _ nil)))]
+          (vec (for [e entries]
+                 (into {} (remove (comp nil? val)
+                                  {:field (fget e "field")
+                                   :value (double (fget e "value"))
+                                   :chance (fget e "chance")
+                                   :max (fget e "max")
+                                   :duration (fget e "durationMin")
+                                   :in (fget e "inType")
+                                   :out (fget e "outType")}))))))
       (catch Throwable _
         nil))))
+
+(defn rolled-stats
+  "Field -> rolled value for `item`, or nil if it cannot be computed.
+
+  Returns nil rather than throwing for anything unexpected: a missing engine, a
+  basename with no matching record, or a record the engine chokes on. A summary
+  that silently falls back to ranges is a great deal better than one that cannot
+  be printed at all."
+  [item]
+  (when-let [entries (rolled-entries item)]
+    ;; One value per field. The engine also lists a "N% Chance of ..." line on
+    ;; its own and every damage-conversion pair with its types; neither belongs
+    ;; in this map -- a proc is not part of the total, and a second conversion
+    ;; pair under the same field would overwrite the first pair's value with
+    ;; its own. So procs are skipped and the first entry for a field is kept.
+    (reduce (fn [m {:keys [field value chance]}]
+              (if (or chance (contains? m field))
+                m
+                (assoc m field value)))
+            {} entries)))
 
 (defn with-rolled-stats
   "`record` with its stat fields replaced by the values `item`'s seed rolls.
@@ -318,24 +335,54 @@
 (defn pet-bonus
   "The rolled values and ranges of `item`'s Bonus to All Pets, or nil.
 
-  `record` is the item's base record, already resolved by the caller."
+  The base record, the prefix and the suffix can each name a pet bonus record,
+  and the game sums them into one block: a shoulder's own +51% All Damage and its
+  prefix's +10% read \"+61% to All Damage [51-79]\". Each source rolls at its
+  own jitter -- 20 for the base, the affix's lootRandomizerJitter for an affix
+  -- so the range is the sum of each source's.
+
+  `record` is the item's base record, already resolved by the caller.
+  :record is every source's fields merged, for the summary to phrase."
   [record item]
   (when-let [calc (pet-calculator-for *engine*)]
     (try
-      (when-let [pet (some-> (get record "petBonusName") not-empty dbu/record-by-name)]
-        (let [entries (.invoke calc nil
-                               (object-array
-                                [(record->stat-map pet) nil nil nil nil
-                                 (unsigned-seed (:seed item))]))
-              jitter 20.0]
-          {:values (into {} (for [e entries]
-                              [(.get (.getField (class e) "field") e)
-                               (double (Math/round ^double (.get (.getField (class e) "value") e)))]))
-           :ranges (into {} (for [[k v] pet
-                                  :when (and (string? k) (number? v) (pos? (double v)))
-                                  :let [base (double v)]]
-                              [k
-                               (rolled-range k base jitter)]))}))
+      (let [pet-of (fn [r] (some-> r (get "petBonusName") not-empty dbu/record-by-name))
+            prefix (some-> (:prefix-name item) not-empty str dbu/record-by-name)
+            suffix (some-> (:suffix-name item) not-empty str dbu/record-by-name)
+            jitter-of (fn [affix] (double (or (get affix "lootRandomizerJitter") 0.0)))
+            sources (remove (comp nil? first)
+                            [[(pet-of record) 20.0]
+                             [(pet-of prefix) (jitter-of prefix)]
+                             [(pet-of suffix) (jitter-of suffix)]])]
+        (when (seq sources)
+          (let [base-pet (pet-of record)
+                pp (pet-of prefix)
+                sp (pet-of suffix)
+                entries (.invoke calc nil
+                                 (object-array
+                                  [(some-> base-pet record->stat-map)
+                                   (some-> pp record->stat-map) (some-> prefix record->stat-map)
+                                   (some-> sp record->stat-map) (some-> suffix record->stat-map)
+                                   (unsigned-seed (:seed item))]))
+                range-of (fn [k v j]
+                           (if (zero? (double j)) [v v] (rolled-range k v j)))]
+            ;; one value per field, the first, and no "N% Chance of" entry, as
+            ;; rolled-stats keeps them: a later entry for the same field must
+            ;; not replace the first
+            {:values (reduce (fn [m e]
+                               (let [f (.get (.getField (class e) "field") e)
+                                     chance (try (.get (.getField (class e) "chance") e)
+                                                 (catch NoSuchFieldException _ nil))]
+                                 (if (or chance (contains? m f))
+                                   m
+                                   (assoc m f (double (Math/round ^double (.get (.getField (class e) "value") e)))))))
+                             {} entries)
+             :ranges (apply merge-with (fn [[a b] [c d]] [(+ a c) (+ b d)])
+                            (for [[pet j] sources]
+                              (into {} (for [[k v] pet
+                                             :when (and (string? k) (number? v) (pos? (double v)))]
+                                         [k (range-of k (double v) j)]))))
+             :record (apply merge (map first (reverse sources)))})))
       (catch Throwable _
         nil))))
 
@@ -358,3 +405,342 @@
                                   (not= k "lootRandomizerCost")
                                   (not= k "marketAdjustmentPercent"))]
                    [k (rolled-range k (double v) jitter)]))))))
+
+;; ------------------------------------------------------ display record
+;;
+;; with-rolled-stats answers "what does this field roll to", one number per
+;; field. A tooltip says more than that: a proc is a line of its own beside the
+;; plain stat of the same name, and an item can convert two damage types at
+;; once. display-record keeps those apart so the summary can say each the way
+;; the game does.
+
+(def ^:private base-jitter 20.0)
+
+(declare fixed-when-from-affix)
+
+(defn- apply-scale
+  "The engine's scaling of a jittered value, to the float and the truncation."
+  ^double [^double x ^double sp]
+  (double (int (/ (float (* (float x) (float (+ 100.0 sp)))) (float 100.0)))))
+
+(defn- spread-of ^double [^double v ^double pct]
+  (let [x (long (* v pct 0.01))] (double (if (zero? x) 1 x))))
+
+(defn- sources
+  "[record jitter-percent] for the base and each affix the item carries."
+  [item]
+  (let [rec (fn [k] (some-> (get item k) not-empty dbu/record-by-name))
+        base (rec :basename)]
+    (remove (comp nil? first)
+            (cons [base base-jitter]
+                  (for [k [:prefix-name :suffix-name :modifier-name]
+                        :let [r (rec k)]]
+                    [r (double (or (get r "lootRandomizerJitter") 0.0))])))))
+
+(defn- scale-percent [item]
+  (let [[[base _] & affixes] (sources item)]
+    (+ (double (or (get base "attributeScalePercent") 0.0))
+       (reduce + 0.0 (for [[r _] affixes] (double (or (get r "lootRandomizerScale") 0.0)))))))
+
+(defn- num-field [r f]
+  (let [v (get r f)] (when (number? v) (double v))))
+
+(declare proc-bounds jitter-bounds)
+
+(defn- proc-line
+  "A proc as a record of its own, the way the game words it from the source
+  that carries the chance, with the range it rolled from."
+  [item sp {:keys [field value chance max duration]}]
+  (let [srcs (sources item)
+        value-field? (some (fn [[r _]] (num-field r field)) srcs)
+        k (if value-field? field (str field "Min"))
+        src (or (first (filter (fn [[r _]] (= (num-field r (str field "Chance")) (double chance))) srcs))
+                (first srcs))
+        rng (proc-bounds k src sp)
+        mxk (str field "Max")
+        spread (when (and rng max (not value-field?))
+                 (let [[r pct] src a (num-field r k) b (num-field r mxk)]
+                   (when (and a b)
+                     (jitter-bounds (clojure.core/max 0.0 (- b a)) pct :char))))
+        record (cond-> {k value (str field "Chance") (double chance)}
+                 (and max (not value-field?)) (assoc (str field "Max") (double max))
+                 duration (assoc (str field "DurationMin") (double duration)))]
+    {:key k
+     :record record
+     ;; one of several that share a single roll of the dice: the game puts
+     ;; them under one "30% Chance of:" and gives them no ranges
+     :global? (some-> (num-field (first src) (str field "Global")) pos? boolean)
+     :chance (double chance)
+     :ranges (cond-> {}
+               rng (assoc k rng)
+               spread (assoc mxk [(+ (first rng) (first spread)) (+ (second rng) (second spread))])
+               duration (assoc (str field "DurationMin") [(double duration) (double duration)]))}))
+
+(defn- conversion-range
+  "The range a conversion rolled from: its source's percentage, at that
+  source's jitter, matched on the two damage types."
+  [item {:keys [in out]}]
+  (let [rs (for [[r pct] (sources item)
+                 idx ["" "2"]
+                 :when (and (= in (get r (str "conversionInType" idx)))
+                            (= out (get r (str "conversionOutType" idx))))
+                 :let [p (num-field r (str "conversionPercentage" idx))]
+                 :when p]
+             (rolled-range "conversionPercentage" p pct))]
+    (when (seq rs)
+      [(reduce + (map first rs)) (min 100.0 (reduce + (map second rs)))])))
+
+(defn display-record
+  "`record` with the item's rolls merged the way a tooltip states them.
+
+  As with-rolled-stats, and besides:
+  - a field the engine turned into a proc is taken off the record, unless a
+    plain line of it rolled too; the procs are under :procs, one entry each
+    with its own small record, key and ranges
+  - every conversion is under its own index, with :conversion-ranges to go
+    with them
+  Returns the record untouched when the engine is unavailable."
+  [record item]
+  (if-let [es (rolled-entries item)]
+    (let [whole? (fn [x] (and (number? x)
+                              (== (double x) (double (Math/round (double x))))))
+          procs (filter :chance es)
+          convs (filter :in es)
+          plain (remove #(or (:chance %) (:in %)) es)
+          plain-fields (set (map :field plain))
+          stripped (reduce
+                    (fn [r {f :field}]
+                      (let [r (if (plain-fields (str f "Chance")) r (dissoc r (str f "Chance")))]
+                        (if (or (plain-fields (str f "Min")) (plain-fields f))
+                          r
+                          (dissoc r f (str f "Min") (str f "Max") (str f "DurationMin")))))
+                    (if (seq convs)
+                      (into {} (remove (fn [[k _]] (and (string? k) (re-find #"^conversion(In|Out)Type|^conversionPercentage" k)))
+                                       record))
+                      record)
+                    procs)
+          merged (reduce (fn [m {:keys [field value]}]
+                           (assoc m field (if (whole? (get record field))
+                                            (double (Math/round ^double value))
+                                            value)))
+                         stripped
+                         ;; the first entry for a field wins, as in rolled-stats
+                         (vals (reduce (fn [acc e] (if (contains? acc (:field e)) acc (assoc acc (:field e) e)))
+                                       {} plain)))
+          sp (scale-percent item)
+          idx (fn [i] (if (zero? i) "" (str (inc i))))
+          ;; what an affix gives that the engine does not roll: it is the
+          ;; affix's value as it stands, added to the base's
+          unrolled (apply merge-with +
+                          (for [[r _] (rest (sources item))]
+                            (into {} (for [[k v] r
+                                           :when (and (string? k) (number? v) (not (zero? (double v)))
+                                                      (or (str/ends-with? k "MaxResist")
+                                                          (fixed-when-from-affix k))
+                                                      (not (plain-fields k)))]
+                                       [k (double v)]))))
+          merged (merge-with + merged unrolled)
+          ;; the plain line beside a proc has no chance of its own: an echo of
+          ;; the proc's would say otherwise
+          merged (apply dissoc merged (for [{f :field} procs] (str f "Chance")))]
+      (cond-> merged
+        (seq convs)
+        (merge (into {} (apply concat
+                               (map-indexed (fn [i {:keys [in out value]}]
+                                              [[(str "conversionInType" (idx i)) in]
+                                               [(str "conversionOutType" (idx i)) out]
+                                               [(str "conversionPercentage" (idx i)) (double (Math/round ^double value))]])
+                                            convs))))
+        (seq convs)
+        (assoc :conversion-ranges
+               (into {} (keep-indexed (fn [i c]
+                                        (when-let [r (conversion-range item c)]
+                                          [(str "conversionPercentage" (idx i))
+                                           [(double (Math/round ^double (first r)))
+                                            (double (Math/round ^double (second r)))]]))
+                                      convs)))
+        (seq procs)
+        (assoc :procs (mapv #(proc-line item sp %) procs))))
+    record))
+
+;; ------------------------------------------------------- stated ranges
+;;
+;; The range a tooltip prints beside a stat is not measured, it is stated: every
+;; source of the stat at the low end of its jitter, summed and scaled the way the
+;; engine scales that stat, and likewise at the high end. Worked out that way it
+;; reproduces the game's brackets exactly -- +123% Physical Damage [109-154] from
+;; a base of 60 and a prefix of 34 at scale 40, 3-6% Reduction to Enemy's Health
+;; [(1-3)-(5-9)], 13 Reduced target's Resistances [13-17] -- including the cases
+;; a fit over seeds cannot reach, a stat several sources add to among them.
+
+(def ^:private dmg-types
+  ["Physical" "Pierce" "Fire" "Cold" "Lightning" "Poison" "Life" "Aether" "Chaos" "Elemental"])
+
+(def ^:private dot-types
+  ["Physical" "Pierce" "Fire" "Cold" "Lightning" "Poison" "Life" "Aether" "Chaos" "Bleeding"
+   "LifeLeach" "ManaLeach"])
+
+(def ^:private stat-kinds
+  "value field -> [kind scales? jitter-kind]. kind :pair for a Min/Max pair,
+  keyed on its Min."
+  (merge
+   (into {} (for [f ["characterStrength" "characterDexterity" "characterIntelligence" "characterLife" "characterMana"
+                     "characterStrengthModifier" "characterDexterityModifier" "characterIntelligenceModifier" "characterLifeModifier"
+                     "characterManaModifier" "characterLifeMultModifier" "characterOffensiveAbility" "characterDefensiveAbility"
+                     "characterOffensiveAbilityModifier" "characterDefensiveAbilityModifier" "characterLifeRegen" "characterLifeRegenModifier"
+                     "characterManaRegenModifier" "characterConstitutionModifier" "characterHealIncreasePercent" "characterTotalSpeedModifier"
+                     "characterAttackSpeedModifier" "characterAttackSpeedMaxModifier" "characterSpellCastSpeedModifier" "characterSpellCastSpeedMaxModifier"
+                     "characterRunSpeedModifier" "characterRunSpeedMaxModifier" "characterDefensiveBlockRecoveryReduction" "characterEnergyAbsorptionPercent"
+                     "characterDodgePercent" "characterDeflectProjectile" "characterManaLimitReserve" "characterManaLimitReserveModifier"]]
+              [f [:one false :char]]))
+   (into {} (for [t dmg-types] [(str "offensive" t "Min") [:pair true :char]]))
+   {"offensiveBonusPhysicalMin" [:pair true :char]
+    "offensivePercentCurrentLifeMin" [:pair true :char]
+    "offensiveManaBurnDrainMin" [:one true :char]
+    "offensiveStunModifier" [:one true :char]
+    "offensiveLifeLeechMin" [:one false :char]
+    "offensiveConfusionMin" [:pair false :char]
+    "offensiveSlowDefensiveReductionMin" [:one false :char]
+    "offensiveFumbleMin" [:reflex false :char]}
+   (into {} (for [t dot-types] [(str "offensiveSlow" t "Min") [:pair true :char]]))
+   (into {} (for [f ["offensiveTotalDamageModifier"
+                     "offensivePhysicalModifier" "offensivePierceModifier" "offensiveFireModifier" "offensiveColdModifier" "offensiveLightningModifier"
+                     "offensivePoisonModifier" "offensiveLifeModifier" "offensiveAetherModifier" "offensiveChaosModifier" "offensiveElementalModifier"
+                     "offensiveSlowAetherModifier" "offensiveSlowChaosModifier"]]
+              [f [:one true :char]]))
+   (into {} (for [t ["Physical" "Bleeding" "Fire" "Cold" "Lightning" "Poison" "Life"]
+                  f [(str "offensiveSlow" t "Modifier") (str "offensiveSlow" t "DurationModifier")]]
+              [f [:one true :char]]))
+   {"offensiveCritDamageModifier" [:one false :char]}
+   (into {} (for [t ["Stun" "Knockdown" "Sleep" "Freeze" "Petrify"]] [(str "offensive" t "Min") [:reflex false :char]]))
+   (into {} (for [[f s] [["offensiveSlowTotalSpeed" true] ["offensiveSlowAttackSpeed" true] ["offensiveSlowSpellCastSpeed" true]
+                         ["offensiveSlowRunSpeed" true] ["offensiveSlowOffensiveAbility" false] ["offensiveSlowDefensiveAbility" false]]]
+              [(str f "Min") [:one s :char]]))
+   (into {} (for [f ["offensivePhysicalReductionPercent" "offensiveElementalReductionPercent"
+                     "offensiveTotalDamageReductionPercent" "offensiveTotalDamageReductionAbsolute"
+                     "offensiveTotalResistanceReductionPercent" "offensiveTotalResistanceReductionAbsolute"
+                     "offensivePhysicalResistanceReductionPercent" "offensivePhysicalResistanceReductionAbsolute"
+                     "offensiveElementalResistanceReductionPercent" "offensiveElementalResistanceReductionAbsolute"]]
+              [(str f "Min") [:one false :char]]))
+   (into {} (for [t dmg-types] [(str "retaliation" t "Min") [:pair false :char]]))
+   (into {} (for [t ["Physical" "Pierce" "Fire" "Cold" "Lightning" "Poison" "Life" "Aether" "Chaos" "Bleeding" "ManaLeach"]]
+              [(str "retaliationSlow" t "Min") [:one false :char]]))
+   {"retaliationSlowAttackSpeedMin" [:one false :char]
+    "retaliationSlowRunSpeedMin" [:one false :char]}
+   (into {} (for [f ["retaliationTotalDamageModifier" "retaliationDamageMultModifier"]] [f [:one false :char]]))
+   (into {} (for [t dmg-types] [(str "retaliation" t "Modifier") [:one false :char]]))
+   (into {} (for [t ["Stun" "Freeze" "Confusion" "Fear"]] [(str "retaliation" t "Min") [:one false :char]]))
+   (into {} (for [f ["defensiveBlockModifier" "defensiveBlockAmountModifier" "defensiveProtectionModifier"
+                     "defensiveAbsorptionModifier"
+                     "defensivePhysical" "defensivePierce" "defensiveFire" "defensiveCold" "defensiveLightning"
+                     "defensivePoison" "defensiveLife" "defensiveAether" "defensiveChaos"
+                     "defensiveElementalResistance" "defensiveBleeding"
+                     "defensiveSlowLifeLeach" "defensiveSlowManaLeach"
+                     "defensiveManaBurn" "defensiveAllResistance"
+                     "defensivePhysicalModifier" "defensivePierceModifier" "defensiveFireModifier" "defensiveColdModifier"
+                     "defensiveLightningModifier" "defensivePoisonModifier" "defensiveLifeModifier" "defensiveAetherModifier"
+                     "defensiveChaosModifier" "defensiveElementalModifier" "defensiveBleedingModifier"
+                     "defensiveSlowLifeLeachModifier" "defensiveSlowManaLeachModifier"
+                     "defensivePhysicalDuration" "defensiveFireDuration" "defensiveColdDuration" "defensiveLightningDuration"
+                     "defensivePoisonDuration" "defensiveLifeDuration" "defensiveAetherDuration" "defensiveChaosDuration"
+                     "defensiveBleedingDuration" "defensiveSlowLifeLeachDuration" "defensiveSlowManaLeachDuration"
+                     "defensivePhysicalDurationModifier" "defensiveFireDurationModifier" "defensiveColdDurationModifier"
+                     "defensiveLightningDurationModifier" "defensivePoisonDurationModifier" "defensiveLifeDurationModifier"
+                     "defensiveAetherDurationModifier" "defensiveChaosDurationModifier" "defensiveBleedingDurationModifier"
+                     "defensiveSlowLifeLeachDurationModifier" "defensiveSlowManaLeachDurationModifier"
+                     "defensiveDisruption" "defensiveStun" "defensiveStunModifier" "defensiveFreeze"
+                     "defensiveTrap" "defensivePetrify" "defensiveSleep" "defensiveSleepModifier"
+                     "defensiveKnockdown" "defensiveKnockdownModifier" "defensiveTaunt" "defensiveFear"
+                     "defensiveConfusion" "defensiveConvert" "defensiveTotalSpeedResistance" "defensiveCrowdControl"
+                     "defensiveReflect" "defensiveReflectModifier" "defensivePercentCurrentLife" "defensivePercentReflectionResistance"]]
+              [f [:one false :char]]))
+   (into {} (for [f ["skillCooldownReduction" "skillManaCostReduction" "skillComboChargeSpendReduction"
+                     "skillProjectileSpeedModifier" "skillCooldownReductionModifier" "skillManaCostReductionModifier"]]
+              ;; the engine rolls these without the minimum spread of one, but
+              ;; the tooltip states them with it: a base of 4 reads [3-5]
+              [f [:one false :char]]))))
+
+(def ^:private fixed-when-from-affix
+  "Fields that do not roll, which the game still brackets: +2.5 Energy
+  Regenerated per second [2.5-2.5], +3% Max Vitality Resistance [3-3]."
+  #{"characterManaRegen" "characterIncreasedExperience" "characterLightRadius"})
+
+(defn- jitter-bounds
+  "[low high] a value can jitter to, the way Jitter does it: a spread of
+  value x percent, at least one for a character stat, and a result that would
+  land inside (-1, 1) left at the value."
+  [^double v ^double pct jk]
+  (if (or (zero? v) (zero? pct))
+    [v v]
+    (let [s (long (* v pct 0.01))
+          s (if (and (= jk :char) (zero? s)) 1 s)
+          keep (fn [^double x] (if (< (Math/abs x) 1.0) v x))
+          a (keep (- v s)) b (keep (+ v s))]
+      [(min a b) (max a b)])))
+
+(defn- shape-bounds [[lo hi] kind scales? sp]
+  (cond
+    scales? [(apply-scale lo sp) (apply-scale hi sp)]
+    (= kind :reflex) [(double (Math/round (double lo))) (double (Math/round (double hi)))]
+    :else [lo hi]))
+
+(defn- add-bounds [bs]
+  (reduce (fn [[a b] [c d]] [(+ a c) (+ b d)]) [0.0 0.0] bs))
+
+(defn- stem-of [field]
+  (str/replace field #"Min$" ""))
+
+(defn- plain-sources
+  "The sources that make up the plain line of `field`: all of them, less those
+  with a chance of their own when another has none -- those are procs."
+  [srcs field]
+  (let [chf (str (stem-of field) "Chance")
+        have (filter (fn [[r _]] (num-field r field)) srcs)
+        chance? (fn [[r _]] (some-> (num-field r chf) pos?))
+        plain (remove chance? have)]
+    (if (seq plain) plain have)))
+
+(defn stated-ranges
+  "field -> [low high] for the item's rolled stats, as the tooltip states them.
+  See the note above; nil when the item cannot be read."
+  [item]
+  (try
+    (let [srcs (vec (sources item))
+          sp (scale-percent item)
+          affix-recs (map first (rest srcs))
+          ranges
+          (for [[field [kind scales? jk]] stat-kinds
+                :let [ps (plain-sources srcs field)]
+                :when (seq ps)]
+            (let [mn (add-bounds (for [[r pct] ps] (jitter-bounds (num-field r field) pct jk)))
+                  mn* (shape-bounds mn kind scales? sp)]
+              (if (#{:pair :reflex} kind)
+                (let [mxf (str (stem-of field) "Max")
+                      spread (add-bounds (for [[r pct] ps
+                                               :let [a (num-field r field) b (num-field r mxf)]]
+                                           (jitter-bounds (max 0.0 (- (double (or b a)) a)) pct jk)))
+                      spread* (if (= kind :reflex) (shape-bounds spread kind false sp) spread)
+                      has-max? (some (fn [[r _]] (num-field r mxf)) ps)]
+                  (cond-> {field mn*}
+                    has-max? (assoc mxf [(+ (first mn*) (first spread*)) (+ (second mn*) (second spread*))])))
+                {field mn*})))
+          armor (let [as (keep (fn [[r _]] (num-field r "defensiveProtection")) (rest srcs))]
+                  (when (seq as)
+                    {"defensiveProtectionBonus"
+                     (add-bounds (for [a as] (jitter-bounds a 20.0 :char)))}))
+          fixed (->> (for [[r _] srcs
+                           [f v] r
+                           :when (and (string? f) (number? v)
+                                      (or (str/ends-with? f "MaxResist") (fixed-when-from-affix f)))]
+                       {f (double v)})
+                     (apply merge-with + {})
+                     (into {} (map (fn [[f v]] (let [v (display-round v)] [f [v v]])))))]
+      (merge (apply merge {} ranges) armor fixed))
+    (catch Throwable _ nil)))
+
+(defn- proc-bounds
+  "The stated range of a proc from its one source, shaped as its stat is."
+  [k [r pct] sp]
+  (when-let [v (num-field r k)]
+    (let [[kind scales? jk] (get stat-kinds k [:one false :char])]
+      (shape-bounds (jitter-bounds v pct jk) kind scales? sp))))

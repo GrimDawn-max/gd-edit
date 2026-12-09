@@ -138,7 +138,12 @@
 
          ;; If we've found an item with a unique name, just return the name without any
          ;; prefix or suffix
-         (if is-set-item
+         ;; A set item takes no affix name of its own -- but one that rolled
+         ;; affixes is named with them, as the game names it: "Thunderstruck
+         ;; Soiled Trousers of the Abyss".
+         (if (and is-set-item
+                  (str/blank? (str (:prefix-name item)))
+                  (str/blank? (str (:suffix-name item))))
            (->> [(item-base-record-get-quality-name base-record) base-name]
                 (filter some?)
                 (str/join " "))

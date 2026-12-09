@@ -129,14 +129,17 @@
                   ranges (when plan (ss/searchable-fields plan))
                   st (is/rolled-stats it)
                   named (fn [p] (some-> p not-empty dbu/record-by-name dbu/item-base-record-get-name))
-                  base (is/with-rolled-stats rec it)
+                  shown (is/display-record rec it)
+                  base (dissoc shown :procs :conversion-ranges)
                   isl (calc-isl base)
                   at-level (fn [r] (cond-> r isl (assoc "itemSkillLevel" isl)))
                   ;; the same ranges the stats above are measured against --
                   ;; fitted across the affixes, not the base record alone, which
                   ;; understates any field a prefix or suffix also contributes to
                   own-ranges (merge (or ranges (ss/stat-ranges rec))
-                                    (is/modifier-ranges it))
+                                    (is/modifier-ranges it)
+                                    (is/stated-ranges it)
+                                    (:conversion-ranges shown))
                   groups
                   (binding [isum/*stat-ranges* own-ranges
                             isum/*pet-bonus* (is/pet-bonus rec it)]
@@ -146,14 +149,21 @@
                       [;; the item's own stats, with its affixes, the way the
                        ;; game runs them together above the horizontal rule
                        (group "item" nil
-                              [(merge-summaries
-                                (isum/effect-summary
+                              [(apply
+                                merge-summaries
+                                (isum/sum-skill-lines
+                                [(isum/effect-summary
                                  (->> (dissoc base "defensiveProtection" "offensivePhysicalMin"
                                               "offensivePierceRatioMin")
                                       (remove (fn [[k _]] (str/starts-with? k "offensiveBase")))
                                       (into {})))
-                                (some-> (dbu/record-by-name (:prefix-name it)) at-level isum/effect-summary)
-                                (some-> (dbu/record-by-name (:suffix-name it)) at-level isum/effect-summary))])
+                                (doall (isum/proc-lines (:procs shown)))
+                                ;; an affix's stats are in the item's own lines
+                                ;; already; what is left is what does not roll
+                                (some-> (dbu/record-by-name (:prefix-name it)) at-level
+                                        (isum/effect-summary #{:affix :extras-only}))
+                                (some-> (dbu/record-by-name (:suffix-name it)) at-level
+                                        (isum/effect-summary #{:affix :extras-only}))]))])
                        (when-let [r (dbu/record-by-name (:relic-name it))]
                          (group "component" (or (dbu/item-base-record-get-name r) "Component")
                                 [(isum/effect-summary r #{:component})]

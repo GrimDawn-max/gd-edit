@@ -67,6 +67,10 @@
         [(str/replace k #"Level(\d*)$" "Name$1")
          (str/replace k #"Percentage(\d*)$" "InType$1")
          (str/replace k #"Chance$" "")
+         ;; "+74% Poison Damage with +56% Increased Duration", "21 Electrocute
+         ;; Damage over 3 Seconds": a duration is said on its stat's line
+         (str/replace k #"DurationMin$" "Min")
+         (str/replace k #"DurationModifier$" "Modifier")
          (str k "Name")
          (str/replace k #"Max(\d*)$" "Min$1")]))
 
