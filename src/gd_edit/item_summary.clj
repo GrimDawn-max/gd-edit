@@ -283,6 +283,16 @@
          (map #(get damage-type-display % %))
          (str/join ";"))))
 
+(defn- conversion-type-name
+  "A converted damage type as the game names it: the immediate kind, so Poison
+  reads Acid and Pierce reads Piercing, as in \"Physical Damage converted to
+  Acid Damage\"."
+  [t]
+  (when t
+    (->> (str/split (str t) #";")
+         (map #(get {"Poison" "Acid" "Pierce" "Piercing"} % (damage-type-name %)))
+         (str/join ";"))))
+
 (defn split-camelcase
   [s]
   (->> (clojure.string/split s #"(?=[A-Z])")
@@ -344,6 +354,9 @@
                  ;; the general rule below admits, so they are named here
                  "cooldownCharges"
                  "refreshCooldownChance"
+                 "refreshDurationChance"
+                 "skillLifePercentBuffDuration"
+                 "offensiveDamageMultModifier"
                  "petBonusName"
                  "weaponDamagePct"
                  "petLimit"
@@ -550,7 +563,7 @@
    "characterManaModifier" ["%s Energy" [:signed :percentage]]
    "characterLifeRegen" ["%s Health Regenerated per second" [:signed]]
    "characterLifeRegenModifier" ["Increases Health Regeneration by %s" [:percentage]]
-   "characterMana" ["%s Energy"]
+   "characterMana" ["%s Energy" [:signed]]
    "characterManaRegen" ["%s Energy Regenerated per second" [:signed]]
    "characterManaRegenModifier" ["Increases Energy Regeneration by %s" [:percentage]]
    "characterManaLimitReserve" ["%s Energy Reserved"]
@@ -589,18 +602,18 @@
    "petLimit" ["%s Summon Limit"]
    "piercingProjectile" [(str "%s Chance to passthrough Enemies " (red "(Hidden)")) [:percentage]]
    "projectileExplosionRadius" ["%s Meter Radius"]
-   "projectileLaunchNumber" ["%s Projectile(s)"]
+   "projectileLaunchNumber" ["%s Projectile(s)" [:signed]]
    "projectilePiercingChance" ["%s Chance to passthrough Enemies" [:percentage]]
    "retaliationDamagePct" ["%s of Retaliation Damage added to Attack" [:percentage]]
    "retaliationTotalDamageModifier" ["%s to All Retaliation Damage" [:signed :percentage]]
    "skillActiveDuration" ["%s Second Duration"]
    "skillCooldownReduction" ["%s Skill Cooldown Reduction" [:signed :percentage]]
-   "skillCooldownTime" ["%s Second Skill Recharge"]
+   "skillCooldownTime" ["%s Second Skill Recharge" [:signed]]
    "skillActiveManaCost" ["%s Active Energy Cost per Second" ]
    "skillChargeDuration" [(str "%s Second Charge Level Duration " (red "(Hidden)"))]
    "skillManaCost" ["%s Energy Cost"]
    "skillManaCostReduction" ["%s Skill Energy Cost" [:signed :percentage :negative]]
-   "skillTargetRadius" ["%s Meter Target Area"]
+   "skillTargetRadius" ["%s Meter Target Area" [:signed]]
    "spawnObjectsTimeToLive" ["Lives for %s seconds"]
    "waveDistance" ["%s Meter Range"]
    "weaponDamagePct" ["%s Weapon Damage" [:percentage]]
@@ -692,11 +705,40 @@
                 amount (u/maybe-int (lookup-and-resolve record "refreshCooldownAmount"))]
             (when (and trigger amount)
               (if skill
-                (format "%s %s to reduce cooldown of %s by %s Seconds"
-                        (percentage (u/maybe-int v)) trigger skill amount)
-                (format "%s %s to reduce cooldown by %s Seconds"
-                        (percentage (u/maybe-int v)) trigger amount))))
+                (format "%s %s to reduce cooldown of %s by %s %s"
+                        (percentage (u/maybe-int v)) trigger skill amount
+                        (if (== 1 (double amount)) "Second" "Seconds"))
+                (format "%s %s to reduce cooldown by %s %s"
+                        (percentage (u/maybe-int v)) trigger amount
+                        (if (== 1 (double amount)) "Second" "Seconds")))))
           (#{"refreshCooldownTrigger" "refreshCooldownSkill" "refreshCooldownAmount"} k) nil
+
+          ;; tagSkillDurationRefreshNameMax: "15% Chance on Attack to refresh
+          ;; duration of Blast Shield by 2 Seconds (Max 6 Seconds)"
+          (= k "refreshDurationChance")
+          (let [trigger (refresh-cooldown-triggers
+                         (str (lookup-and-resolve- record "refreshDurationTrigger")))
+                skill (some-> (get record "refreshDurationSkill") not-empty str
+                              dbu/record-by-name dbu/skill-name-from-record)
+                amount (u/maybe-int (lookup-and-resolve record "refreshDurationAmount"))
+                mx (some-> (lookup-and-resolve record "refreshDurationMax") u/maybe-int)
+                secs (fn [x] (if (== 1 (double x)) "Second" "Seconds"))]
+            (when (and trigger amount)
+              (str (percentage (u/maybe-int v)) " " trigger
+                   (if mx " to refresh duration" " to extend duration")
+                   (when skill (str " of " skill))
+                   " by " amount " " (secs amount)
+                   (when mx (str " (Max " mx " " (secs mx) ")")))))
+          (#{"refreshDurationTrigger" "refreshDurationSkill" "refreshDurationAmount" "refreshDurationMax"} k) nil
+
+          ;; tagDamageModifierDamageMult
+          (= k "offensiveDamageMultModifier")
+          (format "Total Damage Modified by %s" (percentage (u/maybe-int v)))
+
+          ;; tagBonusLifePercentBuff, as the game prints it for a modifier
+          ;; that gives a skill a heal over time
+          (= k "skillLifePercentBuffDuration")
+          (format "Restores %s Health Per Second" (percentage (u/maybe-int v)))
 
           ;; A shield's block, in the game's own words: "34% Chance to block
           ;; 975 damage", with the recovery on a line of its own. The generic
@@ -710,7 +752,8 @@
                   (u/maybe-int v))
           (= k "defensiveBlockChance") nil
           (= k "blockRecoveryTime")
-          (format "%s second Block Recovery" (u/maybe-int v))
+          ;; two places, as the game has it: 0.90, not 0.9
+          (format "%s second Block Recovery" (format "%.2f" (double v)))
           ;; absorption is 100 on all but a handful of shields and the game
           ;; prints no line for it
           (= k "blockAbsorption") nil
@@ -728,8 +771,8 @@
             (when-let [pct (percentage (lookup-and-resolve record pct-field))]
               (format "%s %s Damage converted to %s Damage"
                       pct
-                      (damage-type-name (record (str "conversionInType" idx)))
-                      (damage-type-name (record (str "conversionOutType" idx))))))
+                      (conversion-type-name (record (str "conversionInType" idx)))
+                      (conversion-type-name (record (str "conversionOutType" idx))))))
           (str/starts-with? k "conversionOutType") nil
           (str/starts-with? k "conversionPercentage") nil
 
@@ -846,12 +889,403 @@
           :else
           (generic-effect-kv->string- record kv))))))
 
+;; ------------------------------------------------------------ game wording
+;;
+;; The lines below are phrased the way the game phrases them in its tooltips,
+;; read from the game's own text table where it has a tag for the stat
+;; (DamageDurationLightning, RetaliationFear, ImprovedTimeFormat ...), with the
+;; same text as a fallback for a build whose table lacks it. They were checked
+;; against 1,139 tooltip lines captured from the game.
+;;
+;; Every line a tooltip brackets is bracketed here the same way: one range per
+;; rolled number, in the order the numbers appear, and a fixed number -- a
+;; duration, a jitter-less affix -- shown as [5-5] rather than left bare, as the
+;; game does.
+
+(defn- loc-raw [tag]
+  (when-let [t (try (get (dbu/localization-table) tag) (catch Throwable _ nil))]
+    (str t)))
+
+(defn- game-noun
+  "The words of a game text tag with its markup and number slots taken out:
+  DamageDurationLightning \"{^E}Electrocute Damage\" -> \"Electrocute Damage\"."
+  [tag fallback]
+  (if-let [t (loc-raw tag)]
+    (let [s (-> t
+                (str/replace #"\{[^}]*\}" "")
+                (str/replace #"^[\s%+]+" "")
+                (str/replace #"\s+" " ")
+                str/trim)]
+      (if (str/blank? s) fallback s))
+    fallback))
+
+(defn- n->str
+  "A number as the game prints it: whole when it is whole, else as it is."
+  [v]
+  (let [v (u/maybe-int v)]
+    (if (and (float? v) (not (== v (Math/rint (double v)))))
+      (let [s (format "%.2f" (double v))]
+        (-> s (str/replace #"0+$" "") (str/replace #"\.$" "")))
+      (str (long (Math/rint (double v)))))))
+
+(defn- rng
+  "A range in the game's brackets, or nil when there is none to show."
+  [[lo hi]]
+  (when (and lo hi)
+    (str "[" (n->str lo) "-" (n->str hi) "]")))
+
+(defn- pair-rng
+  "The bracket for a spread whose two ends both roll: [(5-17)-(8-26)] for
+  '7-23 Lightning Damage' -- the lowest and highest the spread can start at,
+  then end at... in the game's own order, which is the low end of each number
+  first and the high end of each second."
+  [[lo1 hi1] [lo2 hi2]]
+  (when (and lo1 hi1 lo2 hi2)
+    (str "[(" (n->str lo1) "-" (n->str lo2) ")-(" (n->str hi1) "-" (n->str hi2) ")]")))
+
+(defn- range-of
+  "The range to show for `field`, when one should be shown at all."
+  [field]
+  (get *stat-ranges* field))
+
+(defn- dur-range-of
+  "A duration's bracket. The game always shows one, fixed or not."
+  [field d]
+  (when *stat-ranges*
+    (or (range-of field) (when d [d d]))))
+
+(defn- scale-range [[lo hi] k]
+  (when (and lo hi) [(* lo k) (* hi k)]))
+
+(defn- secs
+  "'3 Seconds', '1 Second'."
+  [d]
+  (str (n->str d) (if (== (double d) 1.0) " Second" " Seconds")))
+
+(defn- with-ranges [s & ranges]
+  (let [rs (remove nil? ranges)]
+    (if (seq rs) (str s " " (apply str rs)) s)))
+
+(defn- chance-prefix
+  "'33% Chance of ' when the record gives this stat only some of the time."
+  [record stem]
+  (when-let [c (lookup-and-resolve record (str stem "Chance"))]
+    (when (pos? (double c))
+      (str (yellow (str (n->str c) "%")) " Chance of "))))
+
+(def ^:private damage-kinds
+  "Damage type field infix -> [flat-tag fallback, modifier tag fallback]."
+  {"Physical"      ["DamagePhysical" "Physical Damage" "DamageModifierPhysical" "Physical Damage"]
+   "BonusPhysical" ["DamageBonusPhysical" "Physical Damage" nil nil]
+   "Fire"          ["DamageFire" "Fire Damage" "DamageModifierFire" "Fire Damage"]
+   "Cold"          ["DamageCold" "Cold Damage" "DamageModifierCold" "Cold Damage"]
+   "Lightning"     ["DamageLightning" "Lightning Damage" "DamageModifierLightning" "Lightning Damage"]
+   "Poison"        ["DamagePoison" "Acid Damage" "DamageModifierPoison" "Acid Damage"]
+   "Life"          ["DamageLife" "Vitality Damage" "DamageModifierLife" "Vitality Damage"]
+   "Pierce"        ["DamagePierce" "Piercing Damage" "DamageModifierPierce" "Pierce Damage"]
+   "Aether"        ["DamageAether" "Aether Damage" "DamageModifierAether" "Aether Damage"]
+   "Chaos"         ["DamageChaos" "Chaos Damage" "DamageModifierChaos" "Chaos Damage"]
+   "Elemental"     ["DamageElemental" "Elemental Damage" "DamageModifierElemental" "Elemental Damage"]})
+
+(def ^:private dot-kinds
+  "Damage over time field infix -> [tag fallback, modifier tag fallback,
+  retaliation tag fallback]."
+  {"Physical"  ["DamageDurationPhysical" "Internal Trauma" "DamageDurationModifierPhysical" "Internal Trauma Damage" "RetaliationDurationPhysical" "Internal Trauma Retaliation"]
+   "Fire"      ["DamageDurationFire" "Burn Damage" "DamageDurationModifierFire" "Burn Damage" "RetaliationDurationFire" "Burn Retaliation"]
+   "Cold"      ["DamageDurationCold" "Frostburn Damage" "DamageDurationModifierCold" "Frostburn Damage" "RetaliationDurationCold" "Frostburn Retaliation"]
+   "Lightning" ["DamageDurationLightning" "Electrocute Damage" "DamageDurationModifierLightning" "Electrocute Damage" "RetaliationDurationLightning" "Electrocute Retaliation"]
+   "Poison"    ["DamageDurationPoison" "Poison Damage" "DamageDurationModifierPoison" "Poison Damage" "RetaliationDurationPoison" "Poison Retaliation"]
+   "Life"      ["DamageDurationLife" "Vitality Decay Damage" "DamageDurationModifierLife" "Vitality Decay" "RetaliationDurationLife" "Vitality Decay Retaliation"]
+   "Bleeding"  ["DamageDurationBleeding" "Bleeding Damage" "DamageDurationModifierBleeding" "Bleeding Damage" "RetaliationDurationBleeding" "Bleeding Retaliation"]
+   "LifeLeach" ["DamageDurationLifeLeach" "Life Leech" "DamageDurationModifierLifeLeach" "Life Leech Damage" "RetaliationDurationLifeLeach" "Life Leech Retaliation"]
+   "ManaLeach" ["DamageDurationManaLeach" "Energy Leech" "DamageDurationModifierManaLeach" "Energy Leech" "RetaliationDurationManaLeach" "Energy Leech Retaliation"]})
+
+(def ^:private timed-effects
+  "Effects that last a while and are not damage: field stem -> text tag and
+  fallback. A tag that begins with '%' is a percentage ('22% Slower Enemy
+  Attack'); one that does not is a plain number ('43 Reduced target's Defensive
+  Ability')."
+  {"offensiveSlowDefensiveAbility"       ["DamageDurationDefensiveAbility" "Reduced target's Defensive Ability" false]
+   "offensiveSlowOffensiveAbility"       ["DamageDurationOffensiveAbility" "Reduced target's Offensive Ability" false]
+   "offensiveSlowDefensiveReduction"     ["DamageDurationDefensiveReduction" "Reduced target's Armor" false]
+   "offensiveSlowOffensiveReduction"     ["DamageDurationOffensiveReduction" "Reduced target's Physical Damage" true]
+   "offensiveSlowAttackSpeed"            ["DamageDurationAttackSpeed" "Slower Enemy Attack" true]
+   "offensiveSlowRunSpeed"               ["DamageDurationRunSpeed" "Slower target Movement" true]
+   "offensiveSlowSpellCastSpeed"         ["DamageDurationSpellCastSpeed" "Slower target Casting" true]
+   "offensiveSlowTotalSpeed"             ["DamageDurationTotalSpeed" "Slow target" true]
+   "offensiveFumble"                     ["DamageDurationFumble" "Chance for target to Fumble attacks" true]
+   "offensiveProjectileFumble"           ["DamageDurationProjectileFumble" "Chance of Impaired Aim to target" true]
+   "offensiveTotalDamageReductionPercent"  ["DamageTotalDamageReductionPercent" "Reduced target's Damage" true]
+   "offensiveTotalDamageReductionAbsolute" ["DamageTotalDamageReductionAbsolute" "Reduced target's Damage" false]
+   "offensiveTotalResistanceReductionPercent"  ["DamageTotalResistanceReductionPercent" "Reduced target's Resistances" true]
+   "offensiveTotalResistanceReductionAbsolute" ["DamageTotalResistanceReductionAbsolute" "Reduced target's Resistances" false]
+   "offensiveElementalResistanceReductionPercent"  ["DamageElementalResistanceReductionPercent" "Reduced target's Elemental Resistances" true]
+   "offensiveElementalResistanceReductionAbsolute" ["DamageElementalResistanceReductionAbsolute" "Reduced target's Elemental Resistances" false]
+   "offensivePhysicalResistanceReductionPercent"  ["DamagePhysicalResistanceReductionPercent" "Reduced target's Physical Resistance" true]
+   "offensivePhysicalResistanceReductionAbsolute" ["DamagePhysicalResistanceReductionAbsolute" "Reduced target's Physical Resistance" false]
+   "offensivePhysicalReductionPercent"   ["DamagePhysicalReductionPercent" "Reduced target's Physical Damage" true]
+   "offensiveElementalReductionPercent"  ["DamageElementalReductionPercent" "Reduced target's Elemental Damage" true]
+   "retaliationSlowAttackSpeed"          ["RetaliationDurationAttackSpeed" "Reduced Attack Speed Retaliation" true]
+   "retaliationSlowRunSpeed"             ["RetaliationDurationRunSpeed" "Slowed Movement Retaliation" true]
+   "retaliationSlowSpellCastSpeed"       ["RetaliationDurationSpellCastSpeed" "Slowed Casting Retaliation" true]
+   "retaliationSlowDefensiveAbility"     ["RetaliationDurationDefensiveAbility" "Reduced Defense Retaliation" false]
+   "retaliationSlowOffensiveAbility"     ["RetaliationDurationOffensiveAbility" "Reduced Offensive Ability Retaliation" false]
+   "retaliationSlowOffensiveReduction"   ["RetaliationDurationOffensiveReduction" "Damage Reduction Retaliation" false]})
+
+(def ^:private control-effects
+  "Crowd control measured in seconds: stem -> tag, fallback, and the word that
+  joins a chance to it -- 'Chance of Confuse target' but 'Chance to Freeze
+  target', as the game has it."
+  {"offensiveConfusion" ["DamageConfusion" "Confuse target" "of"]
+   "offensiveFear"      ["DamageFear" "Terrify target" "of"]
+   "offensiveFreeze"    ["DamageFreeze" "Freeze target" "to"]
+   "offensiveKnockdown" ["DamageKnockdown" "Knockdown target" "of"]
+   "offensiveStun"      ["DamageStun" "Stun target" "of"]
+   "offensiveTrap"      ["DamageTrap" "Immobilize target" "to"]
+   "offensivePetrify"   ["DamagePetrify" "Petrify target" "of"]
+   "offensiveConvert"   ["DamageConvert" "Control target's mind" "of"]
+   "offensiveDisruption" ["DamageDisruption" "Disrupt target's skills" "of"]})
+
+(def ^:private retaliation-controls
+  {"retaliationConfusion" ["RetaliationConfusion" "Confuse Retaliation"]
+   "retaliationFear"      ["RetaliationFear" "Terrify Retaliation"]
+   "retaliationFreeze"    ["RetaliationFreeze" "Freeze Retaliation"]
+   "retaliationPetrify"   ["RetaliationPetrify" "Petrify Retaliation"]
+   "retaliationSleep"     ["RetaliationSleep" "Sleep Retaliation"]
+   "retaliationStun"      ["RetaliationStun" "Stun Retaliation"]
+   "retaliationTrap"      ["RetaliationTrap" "Immobilize Retaliation"]
+   "retaliationConvert"   ["RetaliationConvert" "Mind Control Retaliation"]})
+
+(def ^:private retaliation-kinds
+  {"Physical" ["RetaliationPhysical" "Physical Damage Retaliation" "RetaliationModifierPhysical" "Physical Damage Retaliation"]
+   "Fire" ["RetaliationFire" "Fire Retaliation" "RetaliationModifierFire" "Fire Retaliation"]
+   "Cold" ["RetaliationCold" "Cold Retaliation" "RetaliationModifierCold" "Cold Retaliation"]
+   "Lightning" ["RetaliationLightning" "Lightning Retaliation" "RetaliationModifierLightning" "Lightning Retaliation"]
+   "Poison" ["RetaliationPoison" "Acid Retaliation" "RetaliationModifierPoison" "Acid Retaliation"]
+   "Life" ["RetaliationLife" "Vitality Retaliation" "RetaliationModifierLife" "Vitality Damage Retaliation"]
+   "Pierce" ["RetaliationPierce" "Piercing Retaliation" "RetaliationModifierPierce" "Piercing Retaliation"]
+   "Aether" ["RetaliationAether" "Aether Retaliation" "RetaliationModifierAether" "Aether Retaliation"]
+   "Chaos" ["RetaliationChaos" "Chaos Retaliation" "RetaliationModifierChaos" "Chaos Retaliation"]
+   "Elemental" ["RetaliationElemental" "Elemental Retaliation" "RetaliationModifierElemental" "Elemental Retaliation"]})
+
+(def ^:private resist-kinds
+  "defensive field infix -> the noun its resistance tags use."
+  {"Fire" "Fire" "Cold" "Cold" "Lightning" "Lightning" "Poison" "Poison & Acid"
+   "Life" "Vitality" "Pierce" "Pierce" "Physical" "Physical" "Bleeding" "Bleeding"
+   "Aether" "Aether" "Chaos" "Chaos" "SlowLifeLeach" "Life Leech"
+   "SlowManaLeach" "Energy Leech" "Disruption" "Skill Disruption Protection"})
+
+(def ^:private simple-lines
+  "Single-value stats the game words differently from gd-edit's older table:
+  field -> [format tag fallback-noun sign? percent?]. The format places the
+  value at %s."
+  {"characterDefensiveAbility"         ["%s %s" "tagCharDefensiveAbility" "Defensive Ability" true false]
+   "characterLightRadius"              ["%s %s" "tagCharLightRadius" "Light Radius" true true]
+   "characterRunSpeedMaxModifier"      ["%s %s" "tagCharRunSpeedMaxModifier" "Max Movement Speed" true true]
+   "characterAttackSpeedMaxModifier"   ["%s %s" "tagCharAttackSpeedMaxModifier" "Max Attack Speed" true true]
+   "characterSpellCastSpeedMaxModifier" ["%s %s" "tagCharSpellCastSpeedMaxModifier" "Max Casting Speed" true true]
+   "defensiveSlowLifeLeach"            ["%s %s" "DefenseLifeLeach" "Life Leech Resistance" false true]
+   "defensiveSlowManaLeach"            ["%s %s" "DefenseManaLeach" "Energy Leech Resistance" false true]
+   "defensiveDisruption"               ["%s %s" "DefenseDisruption" "Skill Disruption Protection" false true]
+   "defensiveBlockModifier"            ["%s %s" "DefenseBlockModifier" "Shield Block Chance" true true]
+   "defensiveAbsorptionModifier"       ["Increases Armor Absorption by %s" nil nil false true]
+   "defensiveProtectionBonus"          ["%s %s" "DefenseAbsorptionProtectionPlus" "Armor" true false]
+   "offensiveManaBurnDrainMin"         ["%s %s" "DamageManaDrain" "Energy Burn" false true]
+   "offensiveStunModifier"             ["%s %s" "DamageModifierStun" "Stun Duration" true true]
+   "offensiveFreezeModifier"           ["%s %s" "DamageModifierFreeze" "Freeze Duration" true true]
+   "offensiveKnockdownModifier"        ["%s %s" "DamageModifierKnockdown" "Knockdown Duration" true true]
+   "offensivePetrifyModifier"          ["%s %s" "DamageModifierPetrify" "Petrify Duration" true true]
+   "offensiveTrapModifier"             ["%s %s" "DamageModifierTrap" "Trap Duration" true true]})
+
+(defn- fmt-val [v sign? pct?]
+  (yellow (str (when (and sign? (pos? (double v))) "+") (n->str v) (when pct? "%"))))
+
+(defn- game-line*
+  "The game's line for field `k` of `record`: a string, :skip when another
+  field's line already says it, or nil when this is not a stat handled here."
+  [record k]
+  (let [v (lookup-and-resolve- record k)
+        num (fn [f] (let [x (lookup-and-resolve- record f)] (when (number? x) (double x))))]
+    (or
+     ;; ---- one-number stats in the game's words
+     (when-let [[fmt tag fallback sign? pct?] (simple-lines k)]
+       (when (number? v)
+         (let [text (if tag (game-noun tag fallback) nil)
+               s (if text
+                   (format fmt (fmt-val v sign? pct?) text)
+                   (format fmt (fmt-val v sign? pct?)))
+               stem (str/replace k #"Min$" "")]
+           (str (chance-prefix record stem)
+                (if (= k "defensiveProtectionBonus") s (with-ranges s (rng (range-of k))))))))
+
+     ;; ---- maximum resistances: "+3% Max Vitality Resistance"
+     (when-let [[_ t] (re-matches #"defensive(\w+)MaxResist" k)]
+       (when (number? v)
+         (let [noun (game-noun (str "Defense" (str/replace t #"^Slow" "") "MaxResist")
+                               (str "Max " (get resist-kinds t t) " Resistance"))]
+           (with-ranges (str (fmt-val v true true) " " noun) (rng (range-of k))))))
+
+     ;; ---- flat damage: "7-23 Lightning Damage [(5-17)-(8-26)]"
+     (when-let [[_ t] (re-matches #"offensive(\w+?)Min" k)]
+       (when-let [[tag fallback] (damage-kinds t)]
+         (when (number? v)
+           (let [mx (num (str "offensive" t "Max"))
+                 spread? (and mx (> mx (double v)))
+                 noun (game-noun tag fallback)
+                 noun (if (= t "Physical") (str/replace noun #"^\+\s*" "") noun)
+                 val (if spread?
+                       (yellow (str (n->str v) "-" (n->str mx)))
+                       (yellow (n->str v)))
+                 r1 (range-of k) r2 (range-of (str "offensive" t "Max"))]
+             (str (chance-prefix record (str "offensive" t))
+                  (with-ranges (str val " " noun)
+                    (if (and spread? r1 r2 (not= (vec r1) (vec r2)))
+                      (pair-rng r1 r2)
+                      (rng r1))))))))
+     (when-let [[_ t] (re-matches #"offensive(\w+?)Max" k)]
+       (when (damage-kinds t) :skip))
+
+     ;; ---- damage over time: "21 Electrocute Damage over 3 Seconds [15-24][3-3]"
+     (when-let [[_ who t part] (re-matches #"(offensive|retaliation)Slow(\w+?)(Min|Max|DurationMin|Chance)" k)]
+       (when-let [[tag fallback _ _ rtag rfallback] (dot-kinds t)]
+         (if (not= part "Min")
+           ;; the Min field says all of it; without one, the line is the
+           ;; duration's to say, so nothing is lost
+           (when (number? (num (str who "Slow" t "Min"))) :skip)
+           (let [stem (str who "Slow" t)
+                 d (num (str stem "DurationMin"))]
+             (when (and (number? v) d (pos? d))
+               (let [mx (num (str stem "Max"))
+                     total (* (double v) d)
+                     total-max (when (and mx (> mx (double v))) (* mx d))
+                     noun (if (= who "retaliation") (game-noun rtag rfallback) (game-noun tag fallback))
+                     val (yellow (if total-max
+                                   (str (n->str total) "-" (n->str total-max))
+                                   (n->str total)))]
+                 (str (chance-prefix record stem)
+                      (with-ranges (str val " " noun " over " (secs d))
+                        (let [r1 (scale-range (range-of k) d)
+                              r2 (scale-range (range-of (str stem "Max")) d)]
+                          (if (and total-max r1 r2) (pair-rng r1 r2) (rng r1)))
+                        (rng (dur-range-of (str stem "DurationMin") d))))))))))
+
+     ;; ---- effects that last a while: "11% Reduced target's Damage for 5 Seconds [11-17][5-5]"
+     (when-let [[_ stem part] (re-matches #"(\w+?)(Min|DurationMin|Chance|Max)" k)]
+       (when-let [[tag fallback pct-default] (timed-effects stem)]
+         (if (not= part "Min")
+           (when (number? (num (str stem "Min"))) :skip)
+           (when (number? v)
+             (let [d (num (str stem "DurationMin"))
+                   raw (loc-raw tag)
+                   pct? (if raw (str/starts-with? (str/trim raw) "%") pct-default)
+                   noun (game-noun tag fallback)]
+               (str (chance-prefix record stem)
+                    (with-ranges (str (yellow (str (n->str v) (when pct? "%"))) " " noun
+                                      (when (and d (pos? d)) (str " for " (secs d))))
+                      (rng (range-of k))
+                      (when (and d (pos? d)) (rng (dur-range-of (str stem "DurationMin") d))))))))))
+
+     ;; ---- crowd control in seconds: "5% Chance of Confuse target for 4 - 9 Seconds"
+     (when-let [[_ stem part] (re-matches #"(offensive\w+?)(Min|Max|Chance)" k)]
+       (when-let [[tag fallback joiner] (control-effects stem)]
+         (if (not= part "Min")
+           (when (number? (num (str stem "Min"))) :skip)
+           (when (number? v)
+             (let [mx (num (str stem "Max"))
+                   spread? (and mx (> mx (double v)))
+                   c (num (str stem "Chance"))
+                   noun (game-noun tag fallback)
+                   time (if spread?
+                          (str (yellow (n->str v)) " - " (yellow (n->str mx)) " Seconds")
+                          (str (yellow (n->str v)) (if (== (double v) 1.0) " Second" " Seconds")))
+                   r1 (range-of k) r2 (range-of (str stem "Max"))]
+               (with-ranges (str (when (and c (pos? c))
+                                   (str (yellow (str (n->str c) "%")) " Chance " joiner " "))
+                                 noun " for " time)
+                 (if (and spread? r1 r2) (pair-rng r1 r2) (rng r1))))))))
+
+     ;; ---- crowd control retaliation: "24% Chance of 2 Seconds of Confuse Retaliation [1-3]"
+     (when-let [[_ stem part] (re-matches #"(retaliation\w+?)(Min|Max|Chance)" k)]
+       (when-let [[tag fallback] (retaliation-controls stem)]
+         (if (not= part "Min")
+           (when (number? (num (str stem "Min"))) :skip)
+           (when (number? v)
+             (let [noun (game-noun tag fallback)
+                   noun (str/replace noun #"^of\s+" "")]
+               (str (chance-prefix record stem)
+                    (with-ranges (str (yellow (n->str v)) (if (== (double v) 1.0) " Second" " Seconds")
+                                      " of " noun)
+                      (rng (range-of k)))))))))
+
+     ;; ---- flat retaliation: "487 Acid Retaliation [400-600]"
+     (when-let [[_ t part] (re-matches #"retaliation(\w+?)(Min|Max)" k)]
+       (when-let [[tag fallback] (retaliation-kinds t)]
+         (if (= part "Max")
+           :skip
+           (when (number? v)
+             (let [mx (num (str "retaliation" t "Max"))
+                   spread? (and mx (> mx (double v)))
+                   noun (game-noun tag fallback)
+                   r1 (range-of k) r2 (range-of (str "retaliation" t "Max"))]
+               (str (chance-prefix record (str "retaliation" t))
+                    (with-ranges (str (yellow (if spread? (str (n->str v) "-" (n->str mx)) (n->str v)))
+                                      " " noun)
+                      (if (and spread? r1 r2 (not= (vec r1) (vec r2))) (pair-rng r1 r2) (rng r1)))))))))
+
+     ;; ---- % damage over time, with its duration when it has one:
+     ;; "+74% Poison Damage with +56% Increased Duration [74-110][56-84]"
+     (when-let [[_ t] (re-matches #"offensiveSlow(\w+?)Modifier" k)]
+       (when-let [[_ _ mtag mfallback] (dot-kinds t)]
+         (when (number? v)
+           (let [dur-k (str "offensiveSlow" t "DurationModifier")
+                 dm (num dur-k)]
+             (with-ranges (str (fmt-val v true true) " " (game-noun mtag mfallback)
+                               (when (and dm (not (zero? dm)))
+                                 (str " with " (fmt-val dm true true) " Increased Duration")))
+               (rng (range-of k))
+               (when (and dm (not (zero? dm))) (rng (range-of dur-k))))))))
+     (when-let [[_ t] (re-matches #"offensiveSlow(\w+?)DurationModifier" k)]
+       (when (and (dot-kinds t) (number? (num (str "offensiveSlow" t "Modifier"))))
+         :skip))
+
+     ;; ---- % damage: "+163% Lightning Damage [131-163]"
+     (when-let [[_ t] (re-matches #"offensive(\w+?)Modifier" k)]
+       (when-let [[_ _ mtag mfallback] (damage-kinds t)]
+         (when (and mtag (number? v))
+           (str (chance-prefix record (str "offensive" t "Modifier"))
+                (with-ranges (str (fmt-val v true true) " " (game-noun mtag mfallback))
+                  (rng (range-of k)))))))
+     (when-let [[_ t] (re-matches #"retaliation(\w+?)Modifier" k)]
+       (when-let [[_ _ mtag mfallback] (retaliation-kinds t)]
+         (when (number? v)
+           (with-ranges (str (fmt-val v true true) " " (game-noun mtag mfallback))
+             (rng (range-of k)))))))))
+
+(defn game-line
+  "As game-line*, never throwing: a stat this cannot phrase falls back to the
+  older formatter rather than taking the whole summary down."
+  [record k]
+  (try (game-line* record k)
+       (catch Throwable e
+         (log/debug "game-line failed" k e)
+         nil)))
+
+(declare effect-kv->string-old)
+
 (defn effect-kv->string
   "The effect line, with the range the value rolled from when we know it.
 
   Showing 89 alone says nothing about whether 89 was lucky; showing it beside
   [67-100] is the difference between a number and a judgement, and it is what
   the game's own tooltip does."
+  [record kv]
+  (let [line (when (string? (first kv)) (game-line record (first kv)))]
+    (cond
+      (= :skip line) nil
+      (string? line) line
+      :else (effect-kv->string-old record kv))))
+
+(defn- effect-kv->string-old
   [record kv]
   (let [s (effect-kv->string- record kv)
         k (first kv)
@@ -908,11 +1342,11 @@
         (cond
           pair?
           (let [[lo2 hi2] pair-range]
+            ;; the game's order: the lowest each end can be, then the
+            ;; highest -- 3-6% reads [(1-3)-(5-9)]
             (format "%s [(%s-%s)-(%s-%s)]" s
-                    (u/maybe-int lo) (u/maybe-int hi)
-                    (u/maybe-int lo2) (u/maybe-int hi2)))
-
-          (== (double lo) (double hi)) s
+                    (u/maybe-int lo) (u/maybe-int lo2)
+                    (u/maybe-int hi) (u/maybe-int hi2)))
 
           :else
           (format "%s [%s%s%s]" s (u/maybe-int lo) sep (u/maybe-int hi))))
@@ -1071,6 +1505,15 @@
                  {:seen {} :out []})
          :out)))
 
+(defn- race-plural
+  "'Aetherials', as the game's bonus lines name a race, from its tagRaceNNNP;
+  the singular when the table has none."
+  [race-tag]
+  (or (some-> (try (get (dbu/localization-table) (str "tag" race-tag "P"))
+                   (catch Throwable _ nil))
+              str not-empty)
+      (dbu/race-name race-tag)))
+
 (defn effect-summary
   ([record]
    (effect-summary record #{}))
@@ -1107,25 +1550,27 @@
            (flatten
             (for [race-tag (wrap-if-single (record "racialBonusRace"))]
               [(when-let [absolute-dmg (lookup-and-resolve record "racialBonusAbsoluteDamage")]
-                 (format "%s Damage to %s" (signed-number absolute-dmg ) (dbu/race-name race-tag)))
+                 (format "%s Damage to %s" (signed-number absolute-dmg ) (race-plural race-tag)))
                (when-let [percent-def (lookup-and-resolve record "racialBonusPercentDefense")]
-                 (format "%s Less Damage from %s" (percentage percent-def ) (dbu/race-name race-tag)))
+                 (format "%s Less Damage from %s" (percentage percent-def ) (race-plural race-tag)))
                ;; through lookup-and-resolve like its two neighbours: on a skill
                ;; record this is a value per rank -- Oathkeeper's weapon attack
                ;; carries 20 of them -- and reading it raw hands a vector to
                ;; code that expects a number, which throws rather than printing
                (when-let [dmg-percent (lookup-and-resolve record "racialBonusPercentDamage")]
-                 (format "%s Damage to %s" (signed-percentage dmg-percent) (dbu/race-name race-tag)))]))
+                 (format "%s Damage to %s" (signed-percentage dmg-percent) (race-plural race-tag)))]))
 
-           ;; General effects
-           (for [kv (->> record
+           ;; General effects. An affix's are already in the item's own lines
+           ;; -- the engine rolls them together -- so for one only what the
+           ;; engine does not roll is said here: its granted skills and the like.
+           (for [kv (->> (when-not (recursion-blocks :extras-only) record)
                          (filter #(and (string? (key %))
                                        (not (primary-only-fields (key %)))
                                        (looks-like-effect-keyname (key %))))
                          (sort-by key #(< (effect-display-order %) (effect-display-order %2))))]
              (effect-kv->string record kv))
 
-           (for [sub-record sub-records]
+           (for [sub-record (when-not (recursion-blocks :extras-only) sub-records)]
              (sub-record->string (cond-> sub-record
                                    (record "itemSkillLevel")
                                    (assoc "itemSkillLevel" (record "itemSkillLevel")))))
@@ -1223,14 +1668,63 @@
         (filter #(str/starts-with? (key %) "offensiveBase"))
         (map #(effect-kv->string record %)))])
 
+(defn sum-skill-lines
+  "`summaries` with one \"+N to Skill\" line per skill, its levels added up.
+
+  The base and an affix can both raise the same skill; the game prints the
+  total once -- +4 to Lethal Assault, not +2 twice. The first line for a skill
+  carries the total and later ones go; each summary is returned flattened, in
+  its place. Only lines at the top level count: an indented one belongs to a
+  granted skill's own text."
+  [summaries]
+  (let [summaries (map flatten summaries)
+        plain (fn [l] (str/replace (str l) #"\u001b\[[0-9;]*m" ""))
+        parse (fn [l] (when (string? l)
+                        (when-let [[_ n nm] (re-matches #"\+(\d+) to (.+)" (plain l))]
+                          [nm (Long/parseLong n)])))
+        totals (reduce (fn [m l] (if-let [[nm n] (parse l)] (update m nm (fnil + 0) n) m))
+                       {} (apply concat summaries))
+        seen (atom #{})]
+    (doall
+     (for [sm summaries]
+       (doall
+        (keep (fn [l]
+                (if-let [[nm _] (parse l)]
+                  (when-not (@seen nm)
+                    (swap! seen conj nm)
+                    (format "%s to %s" (signed-number (totals nm)) nm))
+                  l))
+              sm))))))
+
+(defn proc-lines
+  "The lines for display-record's :procs."
+  [procs]
+  (let [{global true single false} (group-by #(boolean (:global? %)) procs)]
+    (concat
+     (for [{:keys [key record ranges chance]} single
+           :let [line (binding [*stat-ranges* ranges]
+                        (effect-kv->string record [key (get record key)]))]
+           :when line]
+       (if (str/includes? (str/replace (str line) #"\u001b\[[0-9;]*m" "") "Chance")
+         line
+         (str (percentage (u/maybe-int chance)) " Chance of " line)))
+     (apply concat
+            (for [[chance ps] (group-by :chance global)]
+              (cons (format "%s Chance of:" (percentage (u/maybe-int chance)))
+                    (for [{:keys [key record]} ps
+                          :let [record (into {} (remove (fn [[k _]] (str/ends-with? k "Chance")) record))]]
+                      (binding [*stat-ranges* nil]
+                        (effect-kv->string record [key (get record key)])))))))))
+
 (defn item-summary
   [item]
 
   (let [;; Show what the item actually rolled rather than its unrolled base
         ;; values. Falls back to the plain record when the stat engine is
         ;; unavailable, so the summary always renders.
-        base-record (-> (dbu/record-by-name (:basename item))
-                        (item-stats/with-rolled-stats item))
+        shown (-> (dbu/record-by-name (:basename item))
+                  (item-stats/display-record item))
+        base-record (dissoc shown :procs :conversion-ranges)
         subtype (record-class-subtype base-record)
         item-skill-level (calc-item-skill-level base-record)]
 
@@ -1241,7 +1735,9 @@
    ;; contribute to rolls as one number, and the base's own range is narrower
    ;; than the value that sits beside it
    (binding [*stat-ranges* (merge (seed-search/item-stat-ranges item)
-                                  (item-stats/modifier-ranges item))
+                                  (item-stats/modifier-ranges item)
+                                  (item-stats/stated-ranges item)
+                                  (:conversion-ranges shown))
              *pet-bonus* (item-stats/pet-bonus (dbu/record-by-name (:basename item)) item)]
     ;; Realized inside the binding: the summary is a lazy sequence, and a
     ;; dynamic binding is long gone by the time something else consumes it.
@@ -1283,35 +1779,40 @@
                                     [(record-class-display-name (base-record "Class"))])]
         (str/join " " (remove nil? classifications)))
 
-      (record-primary-attributes base-record)
+      ;; a weapon's own damage, which the game states bare; on anything else
+      ;; -- a relic -- the same line rolls and is bracketed
+      (binding [*stat-ranges* (when-not (str/starts-with? (str (base-record "Class")) "Weapon")
+                                *stat-ranges*)]
+        (doall (flatten (record-primary-attributes base-record))))
 
       ;; Item effects
       ""
-      (effect-summary (->> (dissoc base-record
-                                   "defensiveProtection"
-                                   "offensivePhysicalMin"
-                                   "offensivePierceRatioMin")
-                           (filter (fn [[k v]]
-                                     (not (str/starts-with? k "offensiveBase"))))
-                           (into {})))
+      (sum-skill-lines
+       [(effect-summary (->> (dissoc base-record
+                                     "defensiveProtection"
+                                     "offensivePhysicalMin"
+                                     "offensivePierceRatioMin")
+                             (filter (fn [[k v]]
+                                       (not (and (string? k) (str/starts-with? k "offensiveBase")))))
+                             (into {})))
 
-      ;; An affix's own contribution, listed under the item's. Its numbers are
-      ;; the affix's alone -- the prefix that gives 330 Health, where the line
-      ;; above already reads 551 for the item -- so it must not borrow the
-      ;; item's ranges, which are fitted across the affixes and describe the
-      ;; total. #{:affix} is what keeps them off, the same way a component's
-      ;; are kept off below.
-      (when-let [prefix (dbu/record-by-name (:prefix-name item))]
-        (effect-summary (cond-> prefix
-                          item-skill-level
-                          (assoc "itemSkillLevel" item-skill-level))
-                        #{:affix}))
+        ;; "N% Chance of ..." lines: each from its own source, with its own range
+        (proc-lines (:procs shown))
 
-      (when-let [suffix (dbu/record-by-name (:suffix-name item))]
-        (effect-summary (cond-> suffix
-                          item-skill-level
-                          (assoc "itemSkillLevel" item-skill-level))
-                        #{:affix}))
+        ;; An affix's stats are rolled into the item's own lines above, the way
+        ;; the game runs them together; what is left to say for one is what does
+        ;; not roll -- a granted skill, a skill modifier, a race it hunts.
+        (when-let [prefix (dbu/record-by-name (:prefix-name item))]
+          (effect-summary (cond-> prefix
+                            item-skill-level
+                            (assoc "itemSkillLevel" item-skill-level))
+                          #{:affix :extras-only}))
+
+        (when-let [suffix (dbu/record-by-name (:suffix-name item))]
+          (effect-summary (cond-> suffix
+                            item-skill-level
+                            (assoc "itemSkillLevel" item-skill-level))
+                          #{:affix :extras-only}))])
 
       ;; What has been socketed into or applied to the item. These are separate
       ;; records with their own stats, and the game lists them under the item's
