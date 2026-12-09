@@ -23,7 +23,7 @@ set -euo pipefail
 # off-hand rules measured against in-game tooltips (1,531 values). Until
 # upstream takes it, only the fork has this commit, which is why the fork is
 # tried first below.
-PINNED_SHA="7ffa3820bc285a52787fbfbf1bd55554e6ecaec2"
+PINNED_SHA="0eda790a68723b1825af6604b9f9525c03ca303d"
 
 # Tried in order. The fork is first so that a disappearance, rename or history
 # rewrite upstream cannot stop a build; upstream follows so an unforked
