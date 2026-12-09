@@ -8,6 +8,7 @@
             [com.rpl.specter :as s]
             [gd-edit.utils :as u]
             [gd-edit.globals :as globals]
+            [gd-edit.character-stats :as character-stats]
             [taoensso.timbre :as log]
             [clojure.pprint :refer [pprint]]
             [clojure.set :as set]
@@ -607,7 +608,7 @@
    "projectileExplosionRadius" ["%s Meter Radius"]
    "projectileLaunchNumber" ["%s Projectile(s)" [:signed]]
    "projectilePiercingChance" ["%s Chance to passthrough Enemies" [:percentage]]
-   "retaliationDamagePct" ["%s of Retaliation Damage added to Attack" [:percentage]]
+
    "retaliationTotalDamageModifier" ["%s to All Retaliation Damage" [:signed :percentage]]
    "skillActiveDuration" ["%s Second Duration"]
    "skillCooldownReduction" ["%s Skill Cooldown Reduction" [:signed :percentage]]
@@ -669,6 +670,43 @@
   recharge, \"20 Second Skill Recharge\", while a modifier changes someone
   else's, \"+1 Second Skill Recharge\" -- the game signs only the second."
   false)
+
+(def ^:dynamic *skill-damage*
+  "The loaded character's damage bonuses while a granted skill or a skill
+  modifier is being described, nil otherwise: the game states a skill's damage
+  raised by the character carrying it. See character-stats/damage-bonuses."
+  nil)
+
+(def ^:dynamic *character*
+  "The character whose bonuses a skill's damage is stated for, when it is not
+  the loaded one -- the character sheet binds the character it draws."
+  nil)
+
+(def ^:private damage-bonus-cache (atom [nil nil]))
+
+(defn- character-damage-bonuses
+  "damage-bonuses for the loaded character, worked out once per character."
+  []
+  (let [ch (or *character* @globals/character)]
+    (when (seq (:equipment ch))
+      (let [[k v] @damage-bonus-cache]
+        (if (identical? k ch)
+          v
+          (let [v (try (character-stats/damage-bonuses ch) (catch Throwable _ nil))]
+            (reset! damage-bonus-cache [ch v])
+            v))))))
+
+(defn- skill-scaled
+  "`v`, a skill's damage of type `t`, as the game states it for the loaded
+  character; `v` itself when no character is loaded or the type is not one
+  measured. Damage over time is raised per second and rounded there -- the
+  game's own order, which is the only one that lands on its figures."
+  [record t v dot?]
+  (if-let [f (and *skill-damage* (number? v)
+                  (character-stats/skill-damage-factor
+                   *skill-damage* #(lookup-and-resolve record %) t dot?))]
+    (double (Math/round (* (double v) f)))
+    v))
 
 (def ^:dynamic *stat-ranges*
   "field -> [low high] for the item being summarized, or nil.
@@ -1124,6 +1162,16 @@
   (let [v (lookup-and-resolve- record k)
         num (fn [f] (let [x (lookup-and-resolve- record f)] (when (number? x) (double x))))]
     (or
+     ;; ---- "80% of Retaliation Damage added to Attack (3517 - 3517)": the
+     ;; character's retaliation, when one is loaded
+     (when (= k "retaliationDamagePct")
+       (when (number? v)
+         (str (yellow (str (n->str v) "%")) " of Retaliation Damage added to Attack"
+              (when-let [[lo hi] (:retaliation *skill-damage*)]
+                (when (pos? hi)
+                  (format " (%d - %d)" (Math/round (* lo (/ (double v) 100.0)))
+                          (Math/round (* hi (/ (double v) 100.0)))))))))
+
      ;; ---- one-number stats in the game's words
      (when-let [[fmt tag fallback sign? pct?] (simple-lines k)]
        (when (number? v)
@@ -1145,8 +1193,15 @@
      ;; ---- flat damage: "7-23 Lightning Damage [(5-17)-(8-26)]"
      (when-let [[_ t] (re-matches #"offensive(\w+?)Min" k)]
        (when-let [[tag fallback] (damage-kinds t)]
-         (when (number? v)
-           (let [mx (num (str "offensive" t "Max"))
+         (cond
+           ;; a value per level can be nothing at this one -- Hellspawn's pet
+           ;; bonus gives 0 fire damage at its first -- and the game says nothing
+           (and (number? v) (zero? (double v)) (not (some-> (num (str "offensive" t "Max")) pos?)))
+           :skip
+
+           (number? v)
+           (let [mx (some->> (num (str "offensive" t "Max")) (#(skill-scaled record t % false)))
+                 v (skill-scaled record t v false)
                  spread? (and mx (> mx (double v)))
                  noun (game-noun tag fallback)
                  noun (if (= t "Physical") (str/replace noun #"^\+\s*" "") noun)
@@ -1172,7 +1227,9 @@
            (let [stem (str who "Slow" t)
                  d (num (str stem "DurationMin"))]
              (when (and (number? v) d (pos? d))
-               (let [mx (num (str stem "Max"))
+               (let [scale #(if (= who "offensive") (skill-scaled record t % true) %)
+                     mx (some-> (num (str stem "Max")) scale)
+                     v (scale v)
                      total (* (double v) d)
                      total-max (when (and mx (> mx (double v))) (* mx d))
                      noun (if (= who "retaliation") (game-noun rtag rfallback) (game-noun tag fallback))
@@ -1395,7 +1452,8 @@
   [record recursion-blocks]
 
   (for [{:keys [name modifier]} (skill-modifiers record)
-        :let [lines (->> (binding [*skill-modifier?* true]
+        :let [lines (->> (binding [*skill-modifier?* true
+                                   *skill-damage* (character-damage-bonuses)]
                            (doall (flatten (effect-summary modifier (conj recursion-blocks :skill-mods)))))
                          ;; a modifier we have no phrasing for yields nothing
                          ;; rather than the word "null" under a skill name
@@ -1609,6 +1667,8 @@
            ;; Pet skills
            (when-not (recursion-blocks :pet-skill)
              (when-let [pet-skill (dbu/record-by-name (record "petSkillName"))]
+               ;; scaled like the player's own: "1601 Fire Damage" from a Thermite
+               ;; Mine modifier's 80, measured. A summon's modifier is not yet.
                (effect-summary pet-skill (conj recursion-blocks :pet-skill))))
 
            ;; Mastery augments
@@ -1638,8 +1698,8 @@
                        (binding [*stat-ranges* (:ranges pb)
                                  *pet-bonus* nil]
                          (doall
-                          (effect-summary (merge pet-bonus-record (:values pb))
-                                          (if pb #{} (conj recursion-blocks :pets)))))))))) 
+                          (binding [*skill-damage* nil] (doall (effect-summary (merge pet-bonus-record (:values pb))
+                                          (if pb #{} (conj recursion-blocks :pets)))))))))))) 
 
            (when-not (recursion-blocks :item-skill)
              (when-let [item-skill (dbu/record-by-name (record "itemSkillName"))]
@@ -1657,7 +1717,8 @@
                   ;; Add the actual effect summary
                   [""]
                   (indent-all
-                       (effect-summary item-skill (conj recursion-blocks :item-skill)))))))
+                       (binding [*skill-damage* (character-damage-bonuses)]
+                         (doall (effect-summary item-skill (conj recursion-blocks :item-skill)))))))))
 
            (when-not (recursion-blocks :buff-skill)
              (when-let [buff-skill (dbu/record-by-name (record "buffSkillName"))]

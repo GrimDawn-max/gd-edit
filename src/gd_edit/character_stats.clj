@@ -200,3 +200,91 @@
                                     (* (/ chance 100.0) (get exact label)))))
      :armour-by-slot (into {} (for [[_ [label _]] armour-slots]
                                 [label (Math/round (double (get exact label)))]))}))
+
+;; ------------------------------------------------------------- skill damage
+;;
+;; A granted skill's tooltip does not show the skill record's damage. It shows
+;; that damage raised by the character carrying the item: every source's bonus
+;; to the damage type, All Damage, and an attribute -- through the equations in
+;; records/game/combatformulas.dbr, which add a percentage rather than
+;; multiply: magical damage gains Spirit/215 (as a fraction), magical damage
+;; over time Spirit/200, physical and pierce Cunning/245, internal trauma and
+;; bleeding Cunning/215. The attribute is the untruncated one. Elemental
+;; damage counts towards fire, cold and lightning hits but not their damage
+;; over time, and a hit's bonus does not reach its damage over time either.
+;;
+;; Measured on the TestRolls character against eight tooltip figures -- fire,
+;; cold, two aether, burn, vitality decay and two internal trauma -- all exact,
+;; for items in the bag as well as worn. The item itself is not counted: the
+;; game does not treat a bagged item as worn for this.
+
+(def ^:private damage-bonus-fields
+  (vec (concat
+        (for [t ["Physical" "Pierce" "Fire" "Cold" "Lightning" "Poison" "Life" "Aether" "Chaos" "Elemental"]]
+          (str "offensive" t "Modifier"))
+        (for [t ["Physical" "Bleeding" "Fire" "Cold" "Lightning" "Poison" "Life"]]
+          (str "offensiveSlow" t "Modifier"))
+        ["offensiveTotalDamageModifier"])))
+
+(def ^:private retaliation-types
+  ["Physical" "Pierce" "Fire" "Cold" "Lightning" "Poison" "Life" "Aether" "Chaos" "Elemental"])
+
+(defn- retaliation-range
+  "[low high] of the character's retaliation damage, the figure a skill that
+  adds retaliation to an attack takes its share of: \"80% of Retaliation
+  Damage added to Attack (3517 - 3517)\". Every source's flat retaliation --
+  a source without a Max is a fixed amount -- raised by All Retaliation Damage
+  and the type's own bonus; attributes play no part. Measured on the TestRolls
+  character: 1,107 fire and 50 acid at +280% make 4,396, and the game's 3517,
+  1231 and 879 are 80, 28 and 20% of it."
+  [character]
+  (let [fields (vec (concat (for [t retaliation-types, e ["Min" "Max" "Modifier"]] (str "retaliation" t e))
+                            ["retaliationTotalDamageModifier"]))
+        per-source (for [[_ sources] (res/stat-sources character), s sources]
+                     (res/collect [s] fields))
+        total (apply merge-with + {} per-source)
+        all (double (get total "retaliationTotalDamageModifier" 0.0))
+        ends (for [t retaliation-types
+                   :let [k (+ 1.0 (/ (+ all (double (get total (str "retaliation" t "Modifier") 0.0))) 100.0))
+                         lo (reduce + 0.0 (keep #(get % (str "retaliation" t "Min")) per-source))
+                         hi (reduce + 0.0 (keep #(or (get % (str "retaliation" t "Max"))
+                                                    (get % (str "retaliation" t "Min")))
+                                                per-source))]]
+               [(* lo k) (* hi k)])]
+    [(reduce + 0.0 (map first ends)) (reduce + 0.0 (map second ends))]))
+
+(defn damage-bonuses
+  "{:totals {field pct} :cunning c :spirit s :retaliation [lo hi]} for
+  `character`: what a granted skill's damage is raised by. See the note above."
+  [character]
+  (let [st (compute character)]
+    {:totals (apply merge-with + {}
+                    (for [[_ sources] (res/stat-sources character)]
+                      (res/collect sources damage-bonus-fields)))
+     :cunning (double (get-in st [:exact :cunning]))
+     :spirit (double (get-in st [:exact :spirit]))
+     :retaliation (retaliation-range character)}))
+
+(defn skill-damage-factor
+  "What a skill's damage of type `t` (as named in its field: \"Fire\",
+  \"Life\", \"Bleeding\"...) is multiplied by for the character `bonuses`
+  describes, `dot?` for damage over time. `own` reads a field of the skill
+  record (resolved at the skill's level): its own bonuses to the type count too. Nil for a type no measured rule covers."
+  [bonuses own t dot?]
+  (let [magical #{"Fire" "Cold" "Lightning" "Poison" "Life" "Aether" "Chaos" "Elemental"}
+        elemental #{"Fire" "Cold" "Lightning"}
+        [fields attr]
+        (if dot?
+          (cond
+            (#{"Physical" "Bleeding"} t) [[(str "offensiveSlow" t "Modifier")] (/ (:cunning bonuses) 215.0)]
+            (#{"Fire" "Cold" "Lightning" "Poison" "Life"} t) [[(str "offensiveSlow" t "Modifier")] (/ (:spirit bonuses) 200.0)])
+          (cond
+            (#{"Physical" "Pierce"} t) [[(str "offensive" t "Modifier")] (/ (:cunning bonuses) 245.0)]
+            (magical t) [(cond-> [(str "offensive" t "Modifier")]
+                           (elemental t) (conj "offensiveElementalModifier"))
+                         (/ (:spirit bonuses) 215.0)]))]
+    (when fields
+      (let [fields (conj fields "offensiveTotalDamageModifier")
+            from (fn [get-f] (reduce + 0.0 (for [f fields :let [v (get-f f)] :when (number? v)] (double v))))
+            pct (+ (from #(get (:totals bonuses) %)) (from own))]
+        (+ 1.0 (/ pct 100.0) attr)))))

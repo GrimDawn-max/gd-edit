@@ -10,6 +10,7 @@
 
   Nothing here loads the database: a running gd-edit already has it."
   (:require [clojure.string :as str]
+            [clojure.walk]
             [gd-edit.db-utils :as dbu]
             [gd-edit.item-stats :as is]
             [gd-edit.seed-search :as ss]
@@ -42,8 +43,17 @@
              "Kill" "on Kill"
              (str "(" t ")"))))))
 
+(declare character-data*)
+
 (defn character-data
   "The character, its computed stats, and every equipped item with what it rolled."
+  [character]
+  ;; the item text states granted skills' damage for this character; realized
+  ;; inside the binding, which lazy parts would otherwise outlive
+  (binding [isum/*character* character]
+    (clojure.walk/postwalk identity (character-data* character))))
+
+(defn- character-data*
   [character]
   (let [slots [[0 "Head"] [1 "Amulet"] [2 "Chest"] [3 "Legs"] [4 "Feet"] [5 "Hands"]
                [6 "Ring"] [7 "Ring"] [8 "Belt"] [9 "Shoulders"] [10 "Medal"] [11 "Relic"]]
