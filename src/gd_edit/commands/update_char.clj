@@ -24,7 +24,15 @@
 
 (defn- shown [v] (if (nil? v) "-" (str (Math/round (double v)))))
 
-(defn- field-name [f] (or (labels/field-label f) f))
+(defn- field-name
+  "A stat's name. Fields the item summary has no label for are spelled out from
+  the field name rather than shown raw: offensiveStunModifier -> Stun Modifier."
+  [f]
+  (or (labels/field-label f)
+      (-> (str f)
+          (str/replace #"^(offensive|defensive|character|retaliation)" "")
+          (str/replace #"([a-z])([A-Z])" "$1 $2")
+          str/trim)))
 
 (defn location
   "Where an item is, the way a player would say it."
@@ -240,6 +248,7 @@
   (u/print-line)
   (u/print-line "\"as made\" is what the item rolled when gd-edit chose its seed, \"now\" what")
   (u/print-line "the same seed rolls with the corrected engine, \"after\" the new seed.")
+  (u/print-line "A - under \"as made\" is a stat the old engine did not roll at all.")
   (u/print-line)
   (= "y" (str/lower-case (prompt "Give these items their new seeds? The save is backed up first. [y/N]: "))))
 

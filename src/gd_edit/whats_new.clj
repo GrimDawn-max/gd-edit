@@ -25,8 +25,8 @@
   "What each version added, newest first.
 
   Only the newest is ever shown -- see `since`."
-  [{:version "0.2.0-update-char"
-    ;; The version is set when the release is cut -- see RELEASING.md.
+  [{:version "0.2.599"
+    ;; Set to this branch's count; reset it when the release is cut (RELEASING.md).
     :items ["item values are corrected -- the roll engine was measured against"
             "  the game's own tooltips and now matches it on every value checked"
             "update-char -- items gd-edit gave the best roll (make-char"

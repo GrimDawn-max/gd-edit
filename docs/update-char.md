@@ -44,40 +44,58 @@ Items the engine change does not touch are checked in a moment.
 
 ## An example
 
-Here a character made with `make-char --max-rolls` before the correction has two
-items that are no longer the best roll.
+This is a real run on a copy of a `make-char --max-rolls` test character. Three
+items were added to its bag with the seeds the old engine rated best, which is
+what `find-seed` would have given them before the correction:
 
 ```
 > update-char
-Checking Kerrigan...
-  [1/44] Mythical Mask of Infernal Truth -- the engine change does not touch it
-  [2/44] Conduit of Destructive Whispers -- the engine change does not touch it
+Checking TestMaxRoll...
+  [1/47] Mythical Mask of Infernal Truth -- the engine change does not touch it
+  [2/47] Conduit of Destructive Whispers -- the engine change does not touch it
   ...
-  [14/44] Runecarver's Bloodbound Defender of the Void -- no longer the best roll
+  [14/47] Runecarver's Bloodbound Defender of the Void -- still the best roll
   ...
-  [44/44] Yuvolloth's Heart -- nothing on it rolls
+  [42/47] Thunderstruck Preserver War Axe -- no longer the best roll
+  [43/47] Mythical Demonslayer's Life-Ender -- no longer the best roll
+  [44/47] Sapping Preserver Crest -- no longer the best roll
+  ...
 
-2 items no longer roll as high as they can:
+3 items no longer roll as high as they can:
 
-  Runecarver's Bloodbound Defender of the Void -- weapon set 1
-    seed 1203558112 -> 88771520
+  Thunderstruck Preserver War Axe -- bag 1
+  ...
+
+  Mythical Demonslayer's Life-Ender -- bag 1
+    seed 30887698 -> 56253964
                                           as made      now    after
-      Chaos Damage                              28       24       28   [20-28]
-      ...
+      Offensive Ability                        74       74       74   [50-74]
+      Casting Speed                            18       18       18   [12-18]
+      Percent Current Life Max                  -        8        9   [7-9]
+      Percent Current Life Min                  -        8        9   [7-9]
+      Vitality Damage                         305      260      305   [204-305]
+      Slow Bleeding Modifier                  159      110      159   [106-159]
+      Vitality Decay Damage                   305      261      305   [204-305]
+  ...
 
 "as made" is what the item rolled when gd-edit chose its seed, "now" what
 the same seed rolls with the corrected engine, "after" the new seed.
+A - under "as made" is a stat the old engine did not roll at all.
 
 Give these items their new seeds? The save is backed up first. [y/N]: y
 Save file backed up to:
-    .../save/main/_Kerrigan/player.gdc.bak2
+    .../save/main/_TestMaxRoll/player.gdc.bak2
 Saving file:
-    .../save/main/_Kerrigan/player.gdc
+    .../save/main/_TestMaxRoll/player.gdc
 
-Kerrigan: checked 44, changed 2, skipped 42, needs manual find-seed 0
+TestMaxRoll: checked 47, changed 3, skipped 44, needs manual find-seed 0
 ```
 
-The numbers above are for illustration. The three columns are:
+The pistol shows why this matters. It was made to roll 305 Vitality Damage, but
+with the corrected engine the same seed gives 260. That is what the game has
+been showing all along. With its new seed it rolls 305 again.
+
+The three columns are:
 
 - **as made**: the roll the item was chosen for.
 - **now**: what the same seed actually gives in game.
@@ -85,6 +103,11 @@ The numbers above are for illustration. The three columns are:
 
 Answer anything but `y` and nothing is changed. The items are still listed in
 the report.
+
+On the test character as it was made, without the three added items, the 17
+items that roll were all fine. 16 roll exactly as they did before the
+correction. The shield is the one item whose rolls did change, and its seed is
+still the best one. So that run changes nothing.
 
 The four counts at the end mean:
 
