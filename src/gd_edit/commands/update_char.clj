@@ -24,15 +24,78 @@
 
 (defn- shown [v] (if (nil? v) "-" (str (Math/round (double v)))))
 
+(def ^:private damage-names
+  "The game's name for each damage type the database spells differently."
+  {"Physical" "Physical" "SlowPhysical" "Internal Trauma" "Fire" "Fire" "SlowFire" "Burn"
+   "Cold" "Cold" "SlowCold" "Frostburn" "Lightning" "Lightning" "SlowLightning" "Electrocute"
+   "Poison" "Acid" "SlowPoison" "Poison" "Life" "Vitality" "SlowLife" "Vitality Decay"
+   "Pierce" "Piercing" "Bleeding" "Bleeding" "SlowBleeding" "Bleeding" "Aether" "Aether"
+   "Chaos" "Chaos" "Elemental" "Elemental" "Total" "All"})
+
+(defn- damage-name [ref] (get damage-names ref))
+
+(defn- item-records [item]
+  (keep #(some-> (get item %) not-empty str dbu/record-by-name)
+        [:basename :prefix-name :suffix-name :modifier-name]))
+
+(defn- record-value
+  "The first of the item's records that carries `field`, as a number."
+  [item field]
+  (some #(let [v (get % field)] (when (number? v) v)) (item-records item)))
+
+(defn- record-text [item field]
+  (some #(let [v (get % field)] (when (and (string? v) (not= "" v)) v)) (item-records item)))
+
 (defn- field-name
-  "A stat's name. Fields the item summary has no label for are spelled out from
-  the field name rather than shown raw: offensiveStunModifier -> Stun Modifier."
-  [f]
-  (or (labels/field-label f)
-      (-> (str f)
-          (str/replace #"^(offensive|defensive|character|retaliation)" "")
-          (str/replace #"([a-z])([A-Z])" "$1 $2")
-          str/trim)))
+  "A stat's name in the game's own words, and what to multiply its values by to
+  read the figure the game shows.
+
+  A damage-over-time stat rolls as damage per second, but the game shows the
+  total -- \"189 Electrocute Damage over 3 Seconds\" -- so it is shown the same
+  way, multiplied by its duration. Anything not named here falls back to the
+  labels the rest of gd-edit uses, and failing those is spelled out from the
+  field name."
+  [item f]
+  (let [f (str f)
+        secs (fn [d] (let [d (double d)]
+                       (format "%s Second%s" (if (== d (Math/rint d)) (long d) d) (if (== d 1.0) "" "s"))))]
+    (or
+     (when-let [[_ ref] (re-matches #"offensive(Slow\w+?)Min" f)]
+       (when-let [n (damage-name ref)]
+         (let [d (record-value item (str "offensive" ref "DurationMin"))]
+           (if d
+             [(format "%s Damage over %s" n (secs d)) d]
+             [(str n " Damage per second") 1]))))
+     (when-let [[_ ref] (re-matches #"offensiveSlow(\w+?)DurationModifier" f)]
+       (when-let [n (damage-name (str "Slow" ref))] [(format "+%% %s Duration" n) 1]))
+     (when-let [[_ ref] (re-matches #"offensive(\w+?)Modifier" f)]
+       (when-let [n (damage-name ref)]
+         [(if (#{"Vitality Decay"} n) (str "+% " n) (format "+%% %s Damage" n)) 1]))
+     (when-let [[_ ref end] (re-matches #"offensive(\w+?)(Min|Max)" f)]
+       (when-let [n (damage-name ref)]
+         [(format "%s Damage (%s)" n (if (= end "Min") "low end" "high end")) 1]))
+     (case f
+       "offensiveStunModifier" ["+% Stun Duration" 1]
+       "offensiveTotalDamageModifier" ["+% All Damage" 1]
+       "offensivePercentCurrentLifeMin" ["% Reduction to Enemy's Health (low end)" 1]
+       "offensivePercentCurrentLifeMax" ["% Reduction to Enemy's Health (high end)" 1]
+       "characterOffensiveAbility" ["+ Offensive Ability" 1]
+       "characterDefensiveAbility" ["+ Defensive Ability" 1]
+       nil)
+     (when-let [[_ idx] (re-matches #"conversionPercentage(\d*)" f)]
+       (let [in (some-> (record-text item (str "conversionInType" idx)) damage-name)
+             out (some-> (record-text item (str "conversionOutType" idx)) damage-name)]
+         [(if (and in out) (format "%% %s converted to %s" in out) "% Damage converted") 1]))
+     (let [label (or (labels/field-label f)
+                     (-> f
+                         (str/replace #"^(offensive|defensive|character|retaliation)" "")
+                         (str/replace #"([a-z])([A-Z])" "$1 $2")
+                         str/trim))]
+       ;; a percentage bonus reads "+% Casting Speed", as the game prints it
+       [(if (and (str/ends-with? f "Modifier") (not (str/starts-with? label "+")))
+          (str "+% " label)
+          label)
+        1]))))
 
 (defn location
   "Where an item is, the way a player would say it."
@@ -81,17 +144,20 @@
           r))))))
 
 (defn- comparison-lines
-  "As made / now / after, one line per stat the seed decides."
+  "As made / now / after, one line per stat the seed decides, in the game's
+  words and figures."
   [{:keys [item from new-seed]}]
   (let [made (eu/values-under from item)
         now (eu/values-under item-stats/current-engine item)
         after (eu/values-under item-stats/current-engine (assoc item :seed new-seed))
         ranges (eu/ranges item)]
     (for [f (eu/shown-fields item)
-          :let [[lo hi] (get ranges f)]]
-      (format "      %-34s %8s %8s %8s   %s"
-              (field-name f) (shown (get made f)) (shown (get now f)) (shown (get after f))
-              (if lo (format "[%s-%s]" (shown lo) (shown hi)) "")))))
+          :let [[label k] (field-name item f)
+                x (fn [v] (when (some? v) (* (double v) (double k))))
+                [lo hi] (get ranges f)]]
+      (format "      %-42s %8s %8s %8s   %s"
+              label (shown (x (get made f))) (shown (x (get now f))) (shown (x (get after f)))
+              (if lo (format "[%s-%s]" (shown (x lo)) (shown (x hi))) "")))))
 
 ;; ------------------------------------------------------------ the report
 
@@ -132,12 +198,30 @@
      (if (= status :manual)
        (concat ["    3. Choose 2 (set your own minimums) and enter the ones it was made with:"]
                (for [[f v] (sort-by key minimums)]
-                 (format "       %-34s %s" (field-name f) (shown v))))
+                 (format "       %-34s %s" (or (labels/field-label f) (first (field-name item f))) (shown v))))
        ["    3. Choose 1 (each stat as high as it will go)."])
      ["    4. Note the seed of the result you want, then press return at \"Create which"
       "       one?\" -- nothing needs creating, the item you have just needs that seed."
       (format "    5. set %s/seed <the seed>" (gd-path path))
       "    6. write"])))
+
+(defn counts-line
+  "One line saying what happened to a character's items."
+  [character-name results applied?]
+  (let [by (group-by :status results)
+        affected (count (by :affected))
+        changed (if applied? affected 0)
+        declined (if applied? 0 affected)
+        manual (+ (count (by :manual)) (count (by :uncertain)))
+        fine (- (count results) affected manual)
+        parts (remove nil?
+                      [(when (pos? changed) (format "%d given a new seed" changed))
+                       (when (pos? declined) (format "%d left as they were (you answered no)" declined))
+                       (when (pos? manual) (format "%d need you (see the report)" manual))
+                       (when (and (pos? fine) (or (pos? affected) (pos? manual)))
+                         (format "%d need nothing" fine))])]
+    (format "%s: %d items checked -- %s." character-name (count results)
+            (if (seq parts) (str/join ", " parts) "nothing to change"))))
 
 (defn report-text
   [character results applied?]
@@ -153,10 +237,7 @@
                (str (java.time.LocalDateTime/now)) (or (:version ((requiring-resolve 'gd-edit.self-update/get-build-info))) "dev")
                item-stats/current-engine)
        ""
-       (format "Checked %d items: %d changed, %d skipped, %d need a manual find-seed."
-               (count results) (if applied? (count affected) 0)
-               (- (count results) (if applied? (count affected) 0) (count manual))
-               (count manual))
+       (counts-line (:character-name character) results applied?)
        ""]
       (when (seq affected)
         (concat [(if applied?
@@ -243,7 +324,7 @@
     (u/print-line)
     (u/print-line (format "  %s -- %s" (:name r) (location (:path r))))
     (u/print-line (format "    seed %d -> %d" (long (:seed (:item r))) (long (:new-seed r))))
-    (u/print-line (format "      %-34s %8s %8s %8s" "" "as made" "now" "after"))
+    (u/print-line (format "      %-42s %8s %8s %8s" "" "as made" "now" "after"))
     (doseq [l (comparison-lines r)] (u/print-line l)))
   (u/print-line)
   (u/print-line "\"as made\" is what the item rolled when gd-edit chose its seed, \"now\" what")
@@ -253,13 +334,9 @@
   (= "y" (str/lower-case (prompt "Give these items their new seeds? The save is backed up first. [y/N]: "))))
 
 (defn- print-summary [character {:keys [results applied? report-file]}]
-  (let [by (group-by :status results)
-        changed (if applied? (count (by :affected)) 0)
-        manual (+ (count (by :manual)) (count (by :uncertain)))]
+  (let [by (group-by :status results)]
     (u/print-line)
-    (u/print-line (format "%s: checked %d, changed %d, skipped %d, needs manual find-seed %d"
-                          (:character-name character) (count results) changed
-                          (- (count results) changed manual) manual))
+    (u/print-line (counts-line (:character-name character) results applied?))
     (when (and (seq (by :affected)) (not applied?))
       (u/print-line (yellow "Nothing was changed.")))
     (when report-file

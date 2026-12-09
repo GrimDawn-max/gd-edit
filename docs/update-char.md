@@ -44,56 +44,71 @@ Items the engine change does not touch are checked in a moment.
 
 ## An example
 
-This is a real run on a copy of a `make-char --max-rolls` test character. Three
-items were added to its bag with the seeds the old engine rated best, which is
-what `find-seed` would have given them before the correction:
+This is a real run on a test character made with `make-char --max-rolls`.
+Three items were added to its bags with the seeds the old engine rated best,
+which is what `find-seed` would have given them before the correction:
 
 ```
 > update-char
-Checking TestMaxRoll...
+
+Checking TestUpdateChar...
   [1/47] Mythical Mask of Infernal Truth -- the engine change does not touch it
   [2/47] Conduit of Destructive Whispers -- the engine change does not touch it
   ...
   [14/47] Runecarver's Bloodbound Defender of the Void -- still the best roll
+  [15/47] Aether Crystal -- nothing on it rolls
   ...
   [42/47] Thunderstruck Preserver War Axe -- no longer the best roll
-  [43/47] Mythical Demonslayer's Life-Ender -- no longer the best roll
-  [44/47] Sapping Preserver Crest -- no longer the best roll
+  [43/47] Sapping Preserver Crest -- no longer the best roll
+  [44/47] Mythical Demonslayer's Life-Ender -- no longer the best roll
   ...
 
 3 items no longer roll as high as they can:
 
   Thunderstruck Preserver War Axe -- bag 1
-  ...
+    seed 226444296 -> 1345417155
+                                                  as made      now    after
+      + Offensive Ability                             100      100      100   [80-100]
+      Electrocute Damage over 3 Seconds               189      189      189   [156-189]
+      +% Lightning Damage                             163      163      163   [131-163]
+      +% Electrocute Damage                           163      163      163   [131-163]
+      +% Electrocute Duration                         151      151      151   [118-151]
+      +% Stun Duration                                  -       37       43   [36-43]
+      % Physical converted to Lightning                39       38       39   [31-39]
 
-  Mythical Demonslayer's Life-Ender -- bag 1
+  Sapping Preserver Crest -- bag 1
+    seed 12582913 -> 16777252
+                                                  as made      now    after
+      % Reduction to Enemy's Health (high end)          -       10       16   [8-16]
+      % Reduction to Enemy's Health (low end)           -        7       11   [5-11]
+      +% All Damage                                    48       50       67   [44-67]
+
+  Mythical Demonslayer's Life-Ender -- bag 2
     seed 30887698 -> 56253964
-                                          as made      now    after
-      Offensive Ability                        74       74       74   [50-74]
-      Casting Speed                            18       18       18   [12-18]
-      Percent Current Life Max                  -        8        9   [7-9]
-      Percent Current Life Min                  -        8        9   [7-9]
-      Vitality Damage                         305      260      305   [204-305]
-      Slow Bleeding Modifier                  159      110      159   [106-159]
-      Vitality Decay Damage                   305      261      305   [204-305]
-  ...
+                                                  as made      now    after
+      + Offensive Ability                              74       74       74   [50-74]
+      +% Casting Speed                                 18       18       18   [12-18]
+      % Reduction to Enemy's Health (high end)          -        8        9   [7-9]
+      % Reduction to Enemy's Health (low end)           -        8        9   [7-9]
+      +% Vitality Damage                              305      260      305   [204-305]
+      +% Bleeding Damage                              159      110      159   [106-159]
+      +% Vitality Decay                               305      261      305   [204-305]
 
 "as made" is what the item rolled when gd-edit chose its seed, "now" what
 the same seed rolls with the corrected engine, "after" the new seed.
 A - under "as made" is a stat the old engine did not roll at all.
 
 Give these items their new seeds? The save is backed up first. [y/N]: y
-Save file backed up to:
-    .../save/main/_TestMaxRoll/player.gdc.bak2
-Saving file:
-    .../save/main/_TestMaxRoll/player.gdc
 
-TestMaxRoll: checked 47, changed 3, skipped 44, needs manual find-seed 0
+TestUpdateChar: 47 items checked -- 3 given a new seed, 44 need nothing.
+Report written to:
+    .../save/main/_TestUpdateChar/gd-edit-update-char-2026-12-09-1456.txt
 ```
 
-The pistol shows why this matters. It was made to roll 305 Vitality Damage, but
-with the corrected engine the same seed gives 260. That is what the game has
-been showing all along. With its new seed it rolls 305 again.
+The pistol shows why this matters. It was made to roll +305% Vitality Damage,
+but the same seed actually gives +260% in game. With its new seed it rolls 305
+again. In game, every value on all three items then sat at the top of the range
+the tooltip shows.
 
 The three columns are:
 
@@ -101,22 +116,33 @@ The three columns are:
 - **now**: what the same seed actually gives in game.
 - **after**: what the new seed gives.
 
+The numbers are the ones the game's tooltip shows. Damage over time is the
+total, "189 Electrocute Damage over 3 Seconds", as in game.
+
 Answer anything but `y` and nothing is changed. The items are still listed in
 the report.
 
-On the test character as it was made, without the three added items, the 17
-items that roll were all fine. 16 roll exactly as they did before the
-correction. The shield is the one item whose rolls did change, and its seed is
-still the best one. So that run changes nothing.
+Run it again and it reads its own log, so it knows those items are done:
 
-The four counts at the end mean:
+```
+  [42/47] Thunderstruck Preserver War Axe -- already chosen with the current engine
+  ...
+TestUpdateChar: 47 items checked -- nothing to change.
+```
 
-| count | meaning |
+On the same test character without the three added items, nothing changes. Of
+its 17 items that roll, 16 roll exactly as they did before the correction. The
+shield is the one item whose rolls did change, and its seed is still the best
+one.
+
+The last line says what happened to the items:
+
+| wording | meaning |
 |---|---|
-| checked | every item looked at |
-| changed | items given a new seed |
-| skipped | items left as they were, mostly because they did not need changing |
-| needs manual find-seed | items it would not change by itself, listed in the report |
+| given a new seed | items that now roll as high as they can again |
+| left as they were (you answered no) | items that need a new seed, but you said no |
+| need you (see the report) | items it would not change by itself |
+| need nothing | everything else: it doesn't roll, the change doesn't touch it, or its seed is still the best |
 
 ## Items it leaves to you
 
@@ -132,7 +158,7 @@ There are two kinds of item `update-char` lists but does not change:
 
 Both go in a report file beside the save, named
 `gd-edit-update-char-<date>.txt`. Each item comes with the steps to make it
-again:
+again. A sample entry (the item and its minimum are made up):
 
 ```
 These need you. gd-edit did not change them.
@@ -154,8 +180,8 @@ These need you. gd-edit did not change them.
 
 The save is backed up before anything is written, the same way `write` does it.
 The backup is `player.gdc.bak1`, `.bak2` and so on, in the character's folder.
-To go back, quit gd-edit, delete `player.gdc`, and rename the newest backup to
-`player.gdc`.
+To go back, quit gd-edit, move `player.gdc` to the Trash, and rename the newest
+backup to `player.gdc`.
 
 ## How it knows which items gd-edit made
 
