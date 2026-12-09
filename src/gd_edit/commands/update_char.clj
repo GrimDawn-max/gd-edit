@@ -379,6 +379,13 @@
     (not (item-stats/available?))
     (u/print-line (red "The item stat engine is not in this build, so nothing can be checked."))
 
+    ;; Without the game's database every item looks as if nothing on it
+    ;; rolls, and the run would end "nothing to change" -- a wrong answer
+    ;; given confidently. Say what is missing instead.
+    (not (try (seq (dbu/db)) (catch Throwable _ nil)))
+    (u/print-line (red "The game's files could not be read, so no item can be checked.")
+                  "Set the game folder with: gamedir <path to your Grim Dawn folder>")
+
     (au/is-grim-dawn-running?)
     (u/print-line (red "Please quit Grim Dawn first.") "It keeps the character in memory and"
                   "would save over anything changed here.")
