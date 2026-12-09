@@ -452,7 +452,7 @@
 (defn- num-field [r f]
   (let [v (get r f)] (when (number? v) (double v))))
 
-(declare proc-bounds jitter-bounds)
+(declare proc-bounds jitter-bounds pooled-chance? add-bounds)
 
 (defn- proc-line
   "A proc as a record of its own, the way the game words it from the source
@@ -463,7 +463,9 @@
         k (if value-field? field (str field "Min"))
         src (or (first (filter (fn [[r _]] (= (num-field r (str field "Chance")) (double chance))) srcs))
                 (first srcs))
-        rng (proc-bounds k src sp)
+        rng (if (pooled-chance? srcs k)
+              (add-bounds (keep #(proc-bounds k % sp) srcs))
+              (proc-bounds k src sp))
         mxk (str field "Max")
         spread (when (and rng max (not value-field?))
                  (let [[r pct] src a (num-field r k) b (num-field r mxk)]
@@ -718,7 +720,8 @@
           ranges
           (for [[field [kind scales? jk]] stat-kinds
                 :let [ps (plain-sources srcs field)]
-                :when (seq ps)]
+                :when (seq ps)
+                :when (not (pooled-chance? srcs field))]
             (let [mn (add-bounds (for [[r pct] ps] (jitter-bounds (num-field r field) pct jk)))
                   mn* (shape-bounds mn kind scales? sp)]
               (if (#{:pair :reflex} kind)
@@ -744,6 +747,22 @@
                      (into {} (map (fn [[f v]] (let [v (display-round v)] [f [v v]])))))]
       (merge (apply merge {} ranges) armor fixed))
     (catch Throwable _ nil)))
+
+(def ^:private pooled-skill-stats
+  "Skill stats whose chance line the game brackets with every source's range
+  added together, leaving the plain line bare: Kyzogg's Skull with a +16 base
+  and a 3% chance of +70 from its suffix reads \"+15% Skill Cooldown Reduction\"
+  and \"3% Chance of +57% Skill Cooldown Reduction [68-104]\" -- [13-19] and
+  [55-85] summed, a range the 57 beside it is not in. Shown as the game shows
+  it. Seen on that one item; every other stat measured with a plain line and a
+  chance line keeps a range on each."
+  #{"skillCooldownReduction" "skillManaCostReduction"})
+
+(defn- pooled-chance?
+  "True when `field` is a pooled skill stat that some source gives by chance."
+  [srcs field]
+  (and (pooled-skill-stats field)
+       (some (fn [[r _]] (some-> (num-field r (str field "Chance")) pos?)) srcs)))
 
 (defn- proc-bounds
   "The stated range of a proc from its one source, shaped as its stat is."
