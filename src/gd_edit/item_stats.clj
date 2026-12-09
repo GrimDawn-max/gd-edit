@@ -123,9 +123,21 @@
                                  (affix :suffix-name)
                                  (unsigned-seed (:seed item))
                                  (affix :modifier-name)]))]
-          (into {} (for [e entries]
-                     [(.get (.getField (class e) "field") e)
-                      (.get (.getField (class e) "value") e)]))))
+          ;; One value per field. The engine also lists a "N% Chance of ..."
+          ;; line on its own and every damage-conversion pair with its types;
+          ;; neither belongs in this map -- a proc is not part of the total, and
+          ;; a second conversion pair under the same field would overwrite the
+          ;; first pair's value with its own. So procs are skipped and the
+          ;; first entry for a field is kept.
+          (reduce (fn [m e]
+                    (let [f (.get (.getField (class e) "field") e)
+                          proc? (some-> (try (.getField (class e) "chance")
+                                             (catch NoSuchFieldException _ nil))
+                                        (.get e))]
+                      (if (or proc? (contains? m f))
+                        m
+                        (assoc m f (.get (.getField (class e) "value") e)))))
+                  {} entries)))
       (catch Throwable _
         nil))))
 

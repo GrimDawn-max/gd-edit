@@ -18,7 +18,12 @@ set -euo pipefail
 # The commit gd-edit is known to build and pass its tests against. Bump it
 # deliberately, and re-run the test suite -- the seed search is fitted to this
 # engine's draw order, so a change here can move every rolled item value.
-PINNED_SHA="97927f261a489553f79d541ad9f83cf6caa64c81"
+#
+# 7ffa382 is the fork's roll-order-fixes branch: draw order and chance/armour/
+# off-hand rules measured against in-game tooltips (1,531 values). Until
+# upstream takes it, only the fork has this commit, which is why the fork is
+# tried first below.
+PINNED_SHA="7ffa3820bc285a52787fbfbf1bd55554e6ecaec2"
 
 # Tried in order. The fork is first so that a disappearance, rename or history
 # rewrite upstream cannot stop a build; upstream follows so an unforked
