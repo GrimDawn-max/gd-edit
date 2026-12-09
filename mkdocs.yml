@@ -39,6 +39,7 @@ theme:
 nav:
   - Getting Started: index.md
   - Commands: commands.md
+  - Updating characters: update-char.md
   - Questions: faq.md
 
 markdown_extensions:

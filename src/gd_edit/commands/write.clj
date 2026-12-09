@@ -12,6 +12,7 @@
             [gd-edit.game-dirs :as dirs]
             [gd-edit.db-utils :as dbu]
             [clojure.data.csv :as csv]
+            [gd-edit.change-log :as change-log]
             ))
 
 
@@ -108,10 +109,17 @@
       (.delete backup-path))
     [(.renameTo (io/file filepath) (io/file backup-path)) backup-path]))
 
-(defn- write-character-file-after-backup
+(defn write-character-file-after-backup
   [character]
 
   (let [savepath (get-savepath character)
+
+        ;; What is on disk now, read before it is moved aside, so the change log
+        ;; can say which items this write adds or changes. A file that cannot
+        ;; be read only costs the log its generic lines.
+        before (try (when (.exists (io/file savepath))
+                      (gdc/load-character-file savepath))
+                    (catch Throwable _ nil))
 
         ;; Serialise before touching anything on disk. The backup is taken by
         ;; renaming the original out of the way, so if this threw afterwards --
@@ -139,7 +147,8 @@
     (u/print-indent 1)
     (u/print-line (yellow savepath))
 
-    (gdc/write-to-file bytes (.getCanonicalPath (io/file savepath)))))
+    (gdc/write-to-file bytes (.getCanonicalPath (io/file savepath)))
+    (change-log/flush-for! (.getParentFile (io/file savepath)) before character)))
 
 (defn- write-character-file
   [character]

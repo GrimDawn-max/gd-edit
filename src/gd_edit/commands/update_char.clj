@@ -1,0 +1,318 @@
+(ns gd-edit.commands.update-char
+  "update-char: bring a character's items in line with a corrected roll engine.
+
+  See gd-edit.engine-update for how the affected items are found. This is the
+  part a player sees: it checks, shows what would change, asks, backs the save
+  up, writes, and leaves a report beside the save for anything it could not fix
+  on its own."
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [gd-edit.app-util :as au]
+            [gd-edit.change-log :as change-log]
+            [gd-edit.commands.write :as write]
+            [gd-edit.db-utils :as dbu]
+            [gd-edit.engine-update :as eu]
+            [gd-edit.globals :as globals]
+            [gd-edit.io.gdc :as gdc]
+            [gd-edit.item-stats :as item-stats]
+            [gd-edit.labels :as labels]
+            [gd-edit.utils :as u]
+            [jansi-clj.core :refer [red green yellow]]
+            [gd-edit.jline :as jl]))
+
+;; --------------------------------------------------------------- wording
+
+(defn- shown [v] (if (nil? v) "-" (str (Math/round (double v)))))
+
+(defn- field-name [f] (or (labels/field-label f) f))
+
+(defn location
+  "Where an item is, the way a player would say it."
+  [path]
+  (let [[k a _ b] path]
+    (case k
+      :equipment (format "equipped (slot %d)" a)
+      :weapon-sets (format "weapon set %d" (inc a))
+      :inventory-sacks (if (zero? a) "main bag" (format "bag %d" a))
+      :stashes (format "stash tab %d" (inc a))
+      (str path))))
+
+(defn gd-path
+  "The same place as a path `show` and `delete` accept."
+  [path]
+  (str/join "/" (map #(if (keyword? %) (name %) (str %)) path)))
+
+(def status-words
+  {:no-rolls    "nothing on it rolls"
+   :up-to-date  "already chosen with the current engine"
+   :unaffected  "the engine change does not touch it"
+   :not-best    "not a gd-edit best roll, left as it is"
+   :still-best  "still the best roll"
+   :affected    "no longer the best roll"
+   :still-meets "still meets the find-seed minimums it was made with"
+   :manual      "no longer meets its find-seed minimums"
+   :uncertain   "rolls high, but not provably a gd-edit roll"})
+
+;; ------------------------------------------------------------- analysis
+
+(defn analyse-character
+  "Every item in `character` with what the engine change means for it.
+  `progress` is called with (i n item-name result) as each item is done."
+  ([character] (analyse-character character nil))
+  ([character progress]
+   (let [save-dir (some-> (:meta-character-loaded-from character) io/file .getParentFile)
+         log (change-log/latest-by-item (if save-dir (change-log/read-log save-dir) []))
+         paths (vec (change-log/item-paths character))
+         n (count paths)]
+     (vec
+      (for [[i path] (map-indexed vector paths)]
+        (let [item (get-in character path)
+              nm (eu/item-display-name item)
+              r (assoc (eu/analyse-item item log) :path path :name nm)]
+          (when progress (progress (inc i) n nm r))
+          r))))))
+
+(defn- comparison-lines
+  "As made / now / after, one line per stat the seed decides."
+  [{:keys [item from new-seed]}]
+  (let [made (eu/values-under from item)
+        now (eu/values-under item-stats/current-engine item)
+        after (eu/values-under item-stats/current-engine (assoc item :seed new-seed))
+        ranges (eu/ranges item)]
+    (for [f (eu/shown-fields item)
+          :let [[lo hi] (get ranges f)]]
+      (format "      %-34s %8s %8s %8s   %s"
+              (field-name f) (shown (get made f)) (shown (get now f)) (shown (get after f))
+              (if lo (format "[%s-%s]" (shown lo) (shown hi)) "")))))
+
+;; ------------------------------------------------------------ the report
+
+(defn- affix-names []
+  (delay
+    (try
+      (let [idx (requiring-resolve 'gd-edit.commands.item/affix-name-idx-by-type)]
+        (into {} (for [t [:prefix :suffix]
+                       [nm rec] (idx t)
+                       :when (and nm rec)]
+                   [(:recordname rec) nm])))
+      (catch Throwable _ {}))))
+
+(def ^:private affix-name-idx (affix-names))
+
+(defn- record-label [recordname]
+  (when-let [r (some-> recordname not-empty dbu/record-by-name)]
+    (or (get @affix-name-idx recordname)
+        (labels/stat-label r)
+        recordname)))
+
+(defn manual-steps
+  "The find-seed session that would make this item again, written out."
+  [{:keys [item path status minimums]}]
+  (let [base (some-> (:basename item) dbu/record-by-name)
+        base-name (or (some-> base dbu/item-base-record-get-name) (:basename item))
+        opt (fn [what k] (when-let [l (record-label (get item k))]
+                           (format "       %-24s %s" (str what ":") l)))]
+    (concat
+     [(format "    1. find-seed %s" base-name)
+      "    2. When asked, add exactly what the item has now:"]
+     (remove nil? [(opt "Prefix" :prefix-name)
+                   (opt "Suffix" :suffix-name)
+                   (opt "Blacksmith bonus" :modifier-name)
+                   (opt "Completion bonus" :relic-bonus)])
+     (when (every? #(str/blank? (str (get item %))) [:prefix-name :suffix-name :modifier-name :relic-bonus])
+       ["       (no prefix, suffix, blacksmith or completion bonus -- press return at each)"])
+     (if (= status :manual)
+       (concat ["    3. Choose 2 (set your own minimums) and enter the ones it was made with:"]
+               (for [[f v] (sort-by key minimums)]
+                 (format "       %-34s %s" (field-name f) (shown v))))
+       ["    3. Choose 1 (each stat as high as it will go)."])
+     ["    4. Note the seed of the result you want, then press return at \"Create which"
+      "       one?\" -- nothing needs creating, the item you have just needs that seed."
+      (format "    5. set %s/seed <the seed>" (gd-path path))
+      "    6. write"])))
+
+(defn report-text
+  [character results applied?]
+  (let [by (group-by :status results)
+        affected (by :affected)
+        manual (concat (by :manual) (by :uncertain))
+        line (fn [r] (format "  %s -- %s (%s)" (:name r) (location (:path r)) (gd-path (:path r))))]
+    (str/join
+     "\n"
+     (concat
+      [(format "update-char report for %s" (:character-name character))
+       (format "Written %s by gd-edit %s; engine %s."
+               (str (java.time.LocalDateTime/now)) (or (:version ((requiring-resolve 'gd-edit.self-update/get-build-info))) "dev")
+               item-stats/current-engine)
+       ""
+       (format "Checked %d items: %d changed, %d skipped, %d need a manual find-seed."
+               (count results) (if applied? (count affected) 0)
+               (- (count results) (if applied? (count affected) 0) (count manual))
+               (count manual))
+       ""]
+      (when (seq affected)
+        (concat [(if applied?
+                   "Given their new best seed:"
+                   "No longer the best roll, NOT changed (you answered no):")]
+                (for [r affected]
+                  (str (line r) (format "\n      seed %d -> %d" (long (:seed (:item r))) (long (:new-seed r)))))
+                [""]))
+      (when (seq manual)
+        (concat ["These need you. gd-edit did not change them."
+                 ""]
+                (mapcat (fn [r]
+                          (concat [(line r)
+                                   (str "    " (if (= :manual (:status r))
+                                                 "Made with find-seed minimums it no longer meets:"
+                                                 "Rolls near the top of every range under the old engine, but not provably as\n    gd-edit's best roll -- if you made it with find-seed or make-char --max-rolls,\n    remake it:"))]
+                                  (manual-steps r)
+                                  [""]))
+                        manual)))
+      [""]))))
+
+(defn write-report!
+  "Write the report beside the save, returning the file, or nil if not written."
+  [character results applied?]
+  (when-let [dir (some-> (:meta-character-loaded-from character) io/file .getParentFile)]
+    (let [f (io/file dir (format "gd-edit-update-char-%s.txt"
+                                 (.format (java.time.LocalDateTime/now)
+                                          (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd-HHmm"))))]
+      (try (spit f (report-text character results applied?)) f
+           (catch Exception _ nil)))))
+
+;; ------------------------------------------------------------ applying
+
+(defn apply-new-seeds
+  "`character` with every affected item given its new seed, plus the log lines
+  that say so."
+  [character results]
+  (let [affected (filter #(= :affected (:status %)) results)]
+    [(reduce (fn [c r] (assoc-in c (conj (:path r) :seed) (int (:new-seed r))))
+             character affected)
+     (for [r affected]
+       [(assoc (:item r) :seed (int (:new-seed r)))
+        {:old-seed (:seed (:item r)) :from-engine (:from r)}])]))
+
+(defn update-character!
+  "Check `character`, show what would change, and -- if `confirm?` says so --
+  give the affected items their new seeds and save with `save!`.
+
+  Returns {:character :results :applied? :report-file}. Pure of prompts and
+  disk access except through the functions passed in, so tests can drive it."
+  [character {:keys [confirm? save! progress]}]
+  (let [results (analyse-character character progress)
+        affected (filterv #(= :affected (:status %)) results)
+        applied? (and (seq affected) (confirm? affected))
+        [updated lines] (when applied? (apply-new-seeds character results))
+        _ (when applied?
+            (doseq [[item extra] lines]
+              (apply change-log/record! :update-char item (mapcat identity extra))))
+        saved (when applied? (save! updated))
+        final (or saved updated character)
+        report (when (or (seq affected) (some #(#{:manual :uncertain} (:status %)) results))
+                 (write-report! final results (boolean applied?)))]
+    {:character final :results results :applied? (boolean applied?) :report-file report}))
+
+;; ---------------------------------------------------------------- screen
+
+(defn- prompt [text] (str/trim (or (jl/readline text) "")))
+
+(defn- print-progress [i n nm r]
+  (u/print-line (format "  [%d/%d] %s -- %s" i n nm
+                        (let [w (status-words (:status r))]
+                          (case (:status r)
+                            :affected (yellow w)
+                            (:manual :uncertain) (red w)
+                            (:still-best :still-meets) (green w)
+                            w)))))
+
+(defn- confirm-on-screen [affected]
+  (u/print-line)
+  (u/print-line (yellow (format "%d item%s no longer roll%s as high as they can:"
+                                (count affected) (if (= 1 (count affected)) "" "s")
+                                (if (= 1 (count affected)) "s" ""))))
+  (doseq [r affected]
+    (u/print-line)
+    (u/print-line (format "  %s -- %s" (:name r) (location (:path r))))
+    (u/print-line (format "    seed %d -> %d" (long (:seed (:item r))) (long (:new-seed r))))
+    (u/print-line (format "      %-34s %8s %8s %8s" "" "as made" "now" "after"))
+    (doseq [l (comparison-lines r)] (u/print-line l)))
+  (u/print-line)
+  (u/print-line "\"as made\" is what the item rolled when gd-edit chose its seed, \"now\" what")
+  (u/print-line "the same seed rolls with the corrected engine, \"after\" the new seed.")
+  (u/print-line)
+  (= "y" (str/lower-case (prompt "Give these items their new seeds? The save is backed up first. [y/N]: "))))
+
+(defn- print-summary [character {:keys [results applied? report-file]}]
+  (let [by (group-by :status results)
+        changed (if applied? (count (by :affected)) 0)
+        manual (+ (count (by :manual)) (count (by :uncertain)))]
+    (u/print-line)
+    (u/print-line (format "%s: checked %d, changed %d, skipped %d, needs manual find-seed %d"
+                          (:character-name character) (count results) changed
+                          (- (count results) changed manual) manual))
+    (when (and (seq (by :affected)) (not applied?))
+      (u/print-line (yellow "Nothing was changed.")))
+    (when report-file
+      (u/print-line "Report written to:")
+      (u/print-indent 1)
+      (u/print-line (yellow (str report-file))))))
+
+(defn- run-loaded! []
+  (u/print-line (format "Checking %s..." (:character-name @globals/character)))
+  (let [out (update-character! @globals/character
+                               {:confirm? confirm-on-screen
+                                :progress print-progress
+                                :save! (fn [updated]
+                                         (reset! globals/character updated)
+                                         (write/write-loaded-character-file!)
+                                         @globals/character)})]
+    (print-summary (:character out) out)))
+
+(defn- run-file! [gdc-path]
+  (let [character (gdc/load-character-file gdc-path)
+        character (assoc character :meta-character-loaded-from gdc-path)
+        folder (.getName (.getParentFile (io/file gdc-path)))]
+    (u/print-line)
+    (u/print-line (format "Checking %s..." (:character-name character)))
+    (if (not= folder (str "_" (:character-name character)))
+      ;; `write` would rename the folder to match the name; doing that to a
+      ;; character nobody loaded would be a surprise, so it is left to them.
+      (u/print-line (yellow (format "Skipped: its folder %s does not match its name. Load it and run update-char." folder)))
+    (let [out (update-character! character
+                                 {:confirm? confirm-on-screen
+                                  :progress print-progress
+                                  :save! (fn [updated]
+                                           (write/write-character-file-after-backup updated)
+                                           updated)})]
+      (print-summary (:character out) out)))))
+
+(defn update-char-handler
+  [[_ tokens]]
+  (cond
+    (not (item-stats/available?))
+    (u/print-line (red "The item stat engine is not in this build, so nothing can be checked."))
+
+    (au/is-grim-dawn-running?)
+    (u/print-line (red "Please quit Grim Dawn first.") "It keeps the character in memory and"
+                  "would save over anything changed here.")
+
+    (= "all" (first tokens))
+    (let [chars (au/character-list)
+          loaded (some-> @globals/character :meta-character-loaded-from str)]
+      (u/print-line (format "Checking %d characters. Each item that may need a new seed costs a"
+                            (count chars)))
+      (u/print-line "full search of every seed -- about fifteen seconds -- so this can take a while.")
+      (doseq [{:keys [gdc-path]} chars]
+        (if (and loaded (= (.getCanonicalPath (io/file loaded))
+                           (.getCanonicalPath (io/file gdc-path))))
+          (run-loaded!)
+          (try (run-file! gdc-path)
+               (catch Throwable e
+                 (u/print-line (red (format "Could not check %s: %s" gdc-path (.getMessage e)))))))))
+
+    (not (au/character-loaded?))
+    (u/print-line "Load a character first, or use: update-char all")
+
+    :else
+    (run-loaded!)))

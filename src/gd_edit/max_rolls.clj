@@ -50,20 +50,20 @@
       (when (seq order)
         (ss/aux-stream bonus order jitter)))))
 
-(defn best-seed
-  "The seed that gets `item`'s stats as high as they go, or nil.
+(defn compiled-best
+  "The scoring arrays a best-roll search over `item` runs on, or nil.
 
-  Returns nil rather than throwing whenever the answer cannot be worked out --
-  no stat engine, an unknown basename, an item that rolls nothing. Callers are
-  expected to leave the existing seed alone in that case, which is always a
-  valid item, just an average one.
+  Nil whenever the answer cannot be worked out -- no stat engine, an unknown
+  basename, an item that rolls nothing, a plan that does not hold up. Rolls
+  through whichever engine item-stats/*engine* names, which is how update-char
+  asks what the best seed was under an engine gd-edit no longer uses.
 
   The item's blacksmith bonus is part of the plan because it rolls from the same
   stream and shifts every draw after it; components and augments are not,
   because they contribute fixed values and cannot be affected by the seed."
   [item]
   (try
-    (when (item-stats/available?)
+    (when (item-stats/engine-available? item-stats/*engine*)
       (when-let [record (dbu/record-by-name (:basename item))]
         (when-let [plan (ss/fit-plan record
                                     (some-> (:modifier-name item) not-empty)
@@ -71,10 +71,21 @@
                                     (some-> (:suffix-name item) not-empty))]
           (when (seq (ss/searchable-fields plan))
             (let [auxes (vec (remove nil? (concat (pet-auxes item record)
-                                                  [(completion-aux item)])))
-                  compiled (cond-> (ss/compile-best plan)
-                             (seq auxes) (assoc :aux auxes))]
-              (first (ss/search-best compiled 1)))))))
+                                                  [(completion-aux item)])))]
+              (cond-> (assoc (ss/compile-best plan) :plan plan)
+                (seq auxes) (assoc :aux auxes)))))))
+    (catch Throwable _ nil)))
+
+(defn best-seed
+  "The seed that gets `item`'s stats as high as they go, or nil.
+
+  Returns nil rather than throwing whenever the answer cannot be worked out.
+  Callers are expected to leave the existing seed alone in that case, which is
+  always a valid item, just an average one."
+  [item]
+  (try
+    (when-let [compiled (compiled-best item)]
+      (first (ss/search-best compiled 1)))
     (catch Throwable _ nil)))
 
 (defn maximise

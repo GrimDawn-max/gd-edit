@@ -18,6 +18,7 @@
             [gd-edit.ascension :as ascension]
             [gd-edit.labels :as labels]
             [gd-edit.max-rolls :as max-rolls]
+            [gd-edit.change-log :as change-log]
             [jansi-clj.core :refer [red green yellow]]))
 
 ;; ------------------------------------------------------------------- labelling
@@ -268,6 +269,10 @@
                                 (format "[%d-%d]" (shown-value lo) (shown-value hi))
                                 "")))))))
 
+(def ^:private ^:dynamic *provenance*
+  "How the seed being placed was chosen, for the change log: [action & extra]."
+  [:find-seed-max])
+
 (defn- place!
   "Build the chosen item and put `n` copies of it somewhere.
 
@@ -294,6 +299,7 @@
 
           :else
           (do
+            (apply change-log/record! (first *provenance*) item (rest *provenance*))
             (u/print-line)
             (if (= 1 c)
               (u/print-line "Item placed in" (yellow (str (:last placed))))
@@ -493,7 +499,8 @@
                                 (if (>= (count pool) candidate-pool)
                                   ", showing the best of them" "")))
           (u/print-line)
-          (offer-and-place record hits asked all-fields ranges extras))))))
+          (binding [*provenance* [:find-seed-min :minimums minimums]]
+            (offer-and-place record hits asked all-fields ranges extras)))))))
 
 (defn- run-for-maximums
   "Find the roll that gets each stat as high as it will go.
@@ -542,7 +549,8 @@
                             secs (maxed (first hits)) (:n compiled)))
       (u/print-line)
       ;; Nothing was asked for, so nothing is marked as asked for.
-      (offer-and-place record hits [] fields ranges extras)
+      (binding [*provenance* [:find-seed-max]]
+        (offer-and-place record hits [] fields ranges extras))
       ;; Pet bonuses were part of what was maximised, so show what was achieved.
       (when pet-aux
         (doseq [[i seed] (map-indexed vector hits)]

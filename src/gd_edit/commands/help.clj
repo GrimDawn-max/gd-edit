@@ -786,7 +786,36 @@
                "  find-seed Mythical Amatok's Step"
                "  find-seed Badge of Infernal Dreams"
                ""
-               "Remember to write the save afterwards."])]])
+               "Remember to write the save afterwards."])]
+
+   ["update-char" "Bring items gd-edit made in line with a corrected roll engine"
+    (str/join "\n"
+              ["Syntax 1: update-char          check the loaded character"
+               "Syntax 2: update-char all      check every character"
+               ""
+               "An item's numbers are not stored in the save, only its seed, and gd-edit"
+               "works the numbers out with its roll engine. When that engine is corrected,"
+               "an item gd-edit gave the best seed -- make-char --max-rolls, find-seed --"
+               "may no longer roll as high as it can, because the seed was chosen against"
+               "the old numbers. update-char finds those items and gives them the seed"
+               "that is the best now."
+               ""
+               "Items from the game itself are left alone: their seeds were never chosen,"
+               "so there is nothing to bring in line."
+               ""
+               "It checks every item -- equipped, bags and personal stash -- shows each one"
+               "it would change with its stats as made, now and after, and asks before"
+               "changing anything. The save is backed up first, as `write` does."
+               ""
+               "Items it cannot fix by itself -- made with find-seed minimums they no"
+               "longer meet, or rolling high but not provably made by gd-edit -- are left"
+               "as they are and listed in a report beside the save, with the find-seed"
+               "steps to remake them."
+               ""
+               "An item that may need a new seed costs a full search, about fifteen"
+               "seconds, so a character made with --max-rolls takes a few minutes."
+               ""
+               "The shared transfer stash is not checked."])]])
 
 (defn detail-help-text
   [help-item]

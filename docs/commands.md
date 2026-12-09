@@ -735,6 +735,19 @@ Then it builds the item, offering a blacksmith bonus and completion bonus
 ascended bonus *after*, since those are fixed and cannot change which seed is
 best.
 
+### update-char
+
+```
+update-char          check the loaded character
+update-char all      check every character
+```
+
+Gives items gd-edit chose a seed for — `make-char --max-rolls`, `find-seed` —
+the seed that is the best under the current roll engine, after the engine was
+corrected in December 2026. Items from the game are left alone. It asks before
+changing anything and backs the save up first. See
+[Updating characters](update-char.md) for the whole flow with examples.
+
 ### Pet bonuses
 
 Some items carry a **Bonus to All Pets** — a second block of stats that applies

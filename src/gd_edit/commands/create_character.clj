@@ -12,6 +12,7 @@
             [gd-edit.commands.level :as level]
             [gd-edit.db-utils :as dbu]
             [gd-edit.max-rolls :as max-rolls]
+            [gd-edit.change-log :as change-log]
             [gd-edit.item-stats :as item-stats]
             [gd-edit.item-summary :as item-summary]
             [clojure.java.io :as io]
@@ -800,8 +801,11 @@
                           (print (format "  [%d/%d] %s ... " (inc i) (count paths) nm))
                           (flush)
                           (let [t (System/nanoTime)
-                                better (max-rolls/maximise item)
+                                best (max-rolls/best-seed item)
+                                better (if best (assoc item :seed best) item)
                                 secs (/ (- (System/nanoTime) t) 1e9)]
+                            (when best
+                              (change-log/record! :make-char-max better))
                             (println (if (= (:seed better) (:seed item))
                                        "no better seed found"
                                        (format "seed %d  (%.0fs)" (:seed better) secs)))
@@ -848,13 +852,22 @@
 
         ;; Create a new character from the template
         gt-data (:data gt-character-root)
-        new-character (cond-> (gt-apply-character gt-data template-character)
-                        (needs-foa-layout? gt-data) upgrade-to-foa
-                        true unlock-rift-gates
-                        max-rolls? maximise-rolls)
+        [new-character log-entries]
+        (change-log/collecting
+         (cond-> (gt-apply-character gt-data template-character)
+           (needs-foa-layout? gt-data) upgrade-to-foa
+           true unlock-rift-gates
+           max-rolls? maximise-rolls))
 
         ;; Save it back into the template files directory
         _ (gdc/write-character-file new-character character-file)
+
+        ;; Every item make-char placed, so update-char knows which seeds were
+        ;; chosen as the best and which were simply random.
+        _ (change-log/append! tmp-dir
+                              (concat log-entries
+                                      (->> (change-log/differences template-character new-character)
+                                           (remove (comp (into #{} (map :item) log-entries) :item)))))
 
         save-dir (dirs/get-local-save-dir)
 

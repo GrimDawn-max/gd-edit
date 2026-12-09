@@ -33,6 +33,14 @@ REPOS=(
   "marius00/GrimDawnItemStats"
 )
 
+# Engines gd-edit used to ship, kept so `update-char` can see an item the way
+# the engine that made it rolled it. Each is fetched at its own commit into a
+# package named after it, so both live in one jar without colliding. Format:
+# "<full sha>:<package suffix>". Must match `engines` in item_stats.clj.
+LEGACY=(
+  "97927f261a489553f79d541ad9f83cf6caa64c81:e97927f2"
+)
+
 REF="${GDIS_REF:-$PINNED_SHA}"
 SRC_PATH="java-sdk/src/main/java/com/grimdawn/itemstats"
 FILES=(Calculator.java ItemStatEngine.java Jitter.java MinstdRandom.java)
@@ -58,6 +66,20 @@ for repo in "${REPOS[@]}"; do
     cp "${tmp}"/*.java "${DEST}/"
     rm -rf "${tmp}"
     echo "Fetched ${#FILES[@]} files from ${repo} into ${DEST}/"
+    for legacy in "${LEGACY[@]}"; do
+      lsha="${legacy%%:*}"; lpkg="${legacy##*:}"
+      ldest="${DEST}/${lpkg}"
+      ltmp="$(mktemp -d)"
+      mkdir -p "${ldest}"
+      for f in "${FILES[@]}"; do
+        curl -fsSL "https://raw.githubusercontent.com/${repo}/${lsha}/${SRC_PATH}/${f}" -o "${ltmp}/${f}"
+        sed -e "s/^package com\.grimdawn\.itemstats;/package com.grimdawn.itemstats.${lpkg};/" \
+          "${ltmp}/${f}" > "${ldest}/${f}"
+        grep -q "^package com.grimdawn.itemstats.${lpkg};" "${ldest}/${f}"
+      done
+      rm -rf "${ltmp}"
+      echo "Fetched the retired engine ${lsha:0:7} into ${ldest}/"
+    done
     echo
     echo "Now: clojure -T:build uber   (the build compiles java-src/ when present)"
     exit 0

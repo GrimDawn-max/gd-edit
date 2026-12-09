@@ -25,7 +25,16 @@
   "What each version added, newest first.
 
   Only the newest is ever shown -- see `since`."
-  [{:version "0.2.596"
+  [{:version "0.2.0-update-char"
+    ;; The version is set when the release is cut -- see RELEASING.md.
+    :items ["item values are corrected -- the roll engine was measured against"
+            "  the game's own tooltips and now matches it on every value checked"
+            "update-char -- items gd-edit gave the best roll (make-char"
+            "  --max-rolls, find-seed) are given the seed that is the best now."
+            "  Items from the game are left alone; it asks first and backs up"
+            "gd-edit keeps a log, gd-edit-changes.log, beside each save of the"
+            "  items it made or changed"]}
+   {:version "0.2.596"
     :items ["make-char characters can fight every Celestial boss, the Temple of"
             "  N'erf's included -- the character a build is made from now carries"
             "  the Fangs of Asterkarn quest progress, and the expansion's map on"

@@ -21,36 +21,74 @@
   (:require [gd-edit.db-utils :as dbu]
             [gd-edit.utils :as u]))
 
-(def ^:private pet-calculator
-  "The engine's calculatePetBonus method, or nil when the engine is absent."
-  (delay
-    (try
-      (let [c (Class/forName "com.grimdawn.itemstats.Calculator")]
-        (.getMethod c "calculatePetBonus"
-                    (into-array Class [java.util.Map java.util.Map java.util.Map
-                                       java.util.Map java.util.Map Long/TYPE])))
-      (catch Throwable _
-        nil))))
+(def engines
+  "Every roll engine this build can load, keyed by the commit it was built from.
 
-(def ^:private calculator
-  "The engine's calculate method, or nil when the engine is not on the classpath.
+  The current engine lives in com.grimdawn.itemstats. An engine gd-edit used to
+  ship is kept alongside it under a package named after its commit, so that a
+  save made with it can still be read the way it was made -- that is what
+  `update-char` compares against. scripts/fetch-item-stats.sh fetches both and
+  rewrites the old one's package; the build compiles everything in java-src/.
+
+  To retire an engine: add it here under its short sha with its package, list
+  it in LEGACY in the fetch script, and add a case to gd-edit.engine-update."
+  {"7ffa382" {:package "com.grimdawn.itemstats"
+              :summary "roll order measured against the game (December 2026)"}
+   "97927f2" {:package "com.grimdawn.itemstats.e97927f2"
+              :summary "the original engine, up to gd-edit 0.2.596"}})
+
+(def current-engine
+  "The short sha of the engine in com.grimdawn.itemstats.
+
+  Must agree with PINNED_SHA in scripts/fetch-item-stats.sh -- a test checks it,
+  because a change log line naming the wrong engine is worse than none."
+  "7ffa382")
+
+(def ^:dynamic *engine*
+  "The engine every roll in this namespace uses. Bound to an old engine's sha to
+  see an item as that engine rolled it; everything downstream -- the seed
+  search's plan fitting included -- follows, because it all rolls through here."
+  current-engine)
+
+(defn- engine-method
+  [engine-id method-name arg-types]
+  (try
+    (let [pkg (:package (get engines engine-id))
+          c (Class/forName (str pkg ".Calculator"))]
+      (.getMethod c method-name (into-array Class arg-types)))
+    (catch Throwable _
+      nil)))
+
+(def ^:private pet-calculators
+  "Each engine's calculatePetBonus method, or nil when that engine is absent."
+  (into {} (for [id (keys engines)]
+             [id (delay (engine-method id "calculatePetBonus"
+                                       [java.util.Map java.util.Map java.util.Map
+                                        java.util.Map java.util.Map Long/TYPE]))])))
+
+(def ^:private calculators
+  "Each engine's calculate method, or nil when it is not on the classpath.
 
   Resolved reflectively and once. A hard import would make this namespace fail
   to load without the engine, and since the vendored sources are deliberately
   not committed, that would break every build that does not have them."
-  (delay
-    (try
-      (let [c (Class/forName "com.grimdawn.itemstats.Calculator")]
-        (.getMethod c "calculate"
-                    (into-array Class [java.util.Map java.util.Map java.util.Map
-                                       Long/TYPE java.util.Map])))
-      (catch Throwable _
-        nil))))
+  (into {} (for [id (keys engines)]
+             [id (delay (engine-method id "calculate"
+                                       [java.util.Map java.util.Map java.util.Map
+                                        Long/TYPE java.util.Map]))])))
+
+(defn- calculator-for [id] (some-> (get calculators id) deref))
+(defn- pet-calculator-for [id] (some-> (get pet-calculators id) deref))
+
+(defn engine-available?
+  "True when the engine `id` (a short sha) can be used."
+  [id]
+  (some? (calculator-for id)))
 
 (defn available?
   "True when the stat engine can be used."
   []
-  (some? @calculator))
+  (engine-available? current-engine))
 
 (defn warn-if-absent!
   "Say so, once per call site, when the stat engine is not on the classpath.
@@ -109,7 +147,7 @@
   that silently falls back to ranges is a great deal better than one that cannot
   be printed at all."
   [item]
-  (when-let [calc @calculator]
+  (when-let [calc (calculator-for *engine*)]
     (try
       (when-let [base (dbu/record-by-name (:basename item))]
         (let [affix (fn [k]
@@ -282,7 +320,7 @@
 
   `record` is the item's base record, already resolved by the caller."
   [record item]
-  (when-let [calc @pet-calculator]
+  (when-let [calc (pet-calculator-for *engine*)]
     (try
       (when-let [pet (some-> (get record "petBonusName") not-empty dbu/record-by-name)]
         (let [entries (.invoke calc nil

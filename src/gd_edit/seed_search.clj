@@ -693,6 +693,20 @@
               (recur (inc seed) b (first (peek b))))
             (recur (inc seed) best worst)))))))
 
+(defn seed-score
+  "How well `seed` rolls under a compile-best plan: each stat's position in its
+  own range, summed, pet and completion bonuses included. The same score
+  search-best ranks by, so a seed it returned scores at least as high as any
+  other."
+  ^double [compiled seed]
+  (double (or (ffirst (best-in-range compiled (long seed) (inc (long seed)) 1 (atom false)))
+              0.0)))
+
+(defn score-ceiling
+  "The score a seed would get with every stat at the top of its range."
+  ^double [compiled]
+  (double (+ (long (:n compiled)) (reduce + (map #(long (:n %)) (:aux compiled))))))
+
 (defn search-best
   "The `want` best-rolling seeds for an item, judged across every stat it rolls.
 
