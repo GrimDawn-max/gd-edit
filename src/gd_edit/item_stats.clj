@@ -297,32 +297,54 @@
 (defn pet-bonus
   "The rolled values and ranges of `item`'s Bonus to All Pets, or nil.
 
-  `record` is the item's base record, already resolved by the caller."
+  The base record, the prefix and the suffix can each name a pet bonus record,
+  and the game sums them into one block: a shoulder's own +51% All Damage and its
+  prefix's +10% read \"+61% to All Damage [51-79]\". Each source rolls at its
+  own jitter -- 20 for the base, the affix's lootRandomizerJitter for an affix
+  -- so the range is the sum of each source's.
+
+  `record` is the item's base record, already resolved by the caller.
+  :record is every source's fields merged, for the summary to phrase."
   [record item]
   (when-let [calc @pet-calculator]
     (try
-      (when-let [pet (some-> (get record "petBonusName") not-empty dbu/record-by-name)]
-        (let [entries (.invoke calc nil
-                               (object-array
-                                [(record->stat-map pet) nil nil nil nil
-                                 (unsigned-seed (:seed item))]))
-              jitter 20.0]
-          ;; one value per field, the first, and no "N% Chance of" entry, as
-          ;; rolled-stats keeps them: a later entry for the same field must
-          ;; not replace the first
-          {:values (reduce (fn [m e]
-                             (let [f (.get (.getField (class e) "field") e)
-                                   chance (try (.get (.getField (class e) "chance") e)
-                                               (catch NoSuchFieldException _ nil))]
-                               (if (or chance (contains? m f))
-                                 m
-                                 (assoc m f (double (Math/round ^double (.get (.getField (class e) "value") e)))))))
-                           {} entries)
-           :ranges (into {} (for [[k v] pet
-                                  :when (and (string? k) (number? v) (pos? (double v)))
-                                  :let [base (double v)]]
-                              [k
-                               (rolled-range k base jitter)]))}))
+      (let [pet-of (fn [r] (some-> r (get "petBonusName") not-empty dbu/record-by-name))
+            prefix (some-> (:prefix-name item) not-empty str dbu/record-by-name)
+            suffix (some-> (:suffix-name item) not-empty str dbu/record-by-name)
+            jitter-of (fn [affix] (double (or (get affix "lootRandomizerJitter") 0.0)))
+            sources (remove (comp nil? first)
+                            [[(pet-of record) 20.0]
+                             [(pet-of prefix) (jitter-of prefix)]
+                             [(pet-of suffix) (jitter-of suffix)]])]
+        (when (seq sources)
+          (let [base-pet (pet-of record)
+                pp (pet-of prefix)
+                sp (pet-of suffix)
+                entries (.invoke calc nil
+                                 (object-array
+                                  [(some-> base-pet record->stat-map)
+                                   (some-> pp record->stat-map) (some-> prefix record->stat-map)
+                                   (some-> sp record->stat-map) (some-> suffix record->stat-map)
+                                   (unsigned-seed (:seed item))]))
+                range-of (fn [k v j]
+                           (if (zero? (double j)) [v v] (rolled-range k v j)))]
+            ;; one value per field, the first, and no "N% Chance of" entry, as
+            ;; rolled-stats keeps them: a later entry for the same field must
+            ;; not replace the first
+            {:values (reduce (fn [m e]
+                               (let [f (.get (.getField (class e) "field") e)
+                                     chance (try (.get (.getField (class e) "chance") e)
+                                                 (catch NoSuchFieldException _ nil))]
+                                 (if (or chance (contains? m f))
+                                   m
+                                   (assoc m f (double (Math/round ^double (.get (.getField (class e) "value") e)))))))
+                             {} entries)
+             :ranges (apply merge-with (fn [[a b] [c d]] [(+ a c) (+ b d)])
+                            (for [[pet j] sources]
+                              (into {} (for [[k v] pet
+                                             :when (and (string? k) (number? v) (pos? (double v)))]
+                                         [k (range-of k (double v) j)]))))
+             :record (apply merge (map first (reverse sources)))})))
       (catch Throwable _
         nil))))
 

@@ -60,9 +60,9 @@
         "ArmorProtective_Hands" "Gloves"
         "ArmorProtective_Head" "Helm"
         "ArmorProtective_Legs" "Pants"
-        "ArmorProtective_Shoulders" "Shoulder"
+        "ArmorProtective_Shoulders" "Shoulders"
         "ArmorProtective_Waist" "Belt"
-        "WeaponArmor_Offhand" "Offhand"
+        "WeaponArmor_Offhand" "Off-Hand"
         "WeaponArmor_Shield" "Shield"
         "WeaponHunting_Ranged1h" "One-Handed Ranged"
         "WeaponHunting_Ranged2h" "Two-Handed Ranged"
@@ -350,6 +350,7 @@
   [keyname]
   (let [components (camelcase->keywords keyname)]
     (when (or (#{"skillCooldownTime"
+                 "cooldownTime"
                  ;; a skill modifier's own fields: neither begins with a word
                  ;; the general rule below admits, so they are named here
                  "cooldownCharges"
@@ -365,6 +366,7 @@
                  "waveDistance"
                  "spawnObjectsTimeToLive"
                  "lifeMonitorPercent"
+                 "damageAbsorption"
                  "damageAbsorptionPercent"
                  "damageAbsorptionReflectPercent"
                  "piercingProjectile"
@@ -576,6 +578,7 @@
    "characterIntelligenceModifier" ["%s Spirit" [:signed :percentage]]
    "characterStrengthModifier" ["%s Physique" [:signed :percentage]]
    "characterTotalSpeedModifier" ["%s Total Speed" [:signed :percentage]]
+   "damageAbsorption" ["%s Damage Absorption"]
    "damageAbsorptionPercent" ["%s Damage Absorption" [:percentage]]
    "damageAbsorptionReflectPercent" ["%s Damage Absorbed Reflected" [:percentage]]
    "defensiveBleedingDuration" ["%s Reduction in Bleeding Duration" [:percentage]]
@@ -608,7 +611,10 @@
    "retaliationTotalDamageModifier" ["%s to All Retaliation Damage" [:signed :percentage]]
    "skillActiveDuration" ["%s Second Duration"]
    "skillCooldownReduction" ["%s Skill Cooldown Reduction" [:signed :percentage]]
-   "skillCooldownTime" ["%s Second Skill Recharge" [:signed]]
+   "skillCooldownTime" ["%s Second Skill Recharge"]
+   ;; a pet modifier's name for the same thing, always a change: "-0.5 Second
+   ;; Skill Recharge" under Rune of Kalastor
+   "cooldownTime" ["%s Second Skill Recharge" [:signed]]
    "skillActiveManaCost" ["%s Active Energy Cost per Second" ]
    "skillChargeDuration" [(str "%s Second Charge Level Duration " (red "(Hidden)"))]
    "skillManaCost" ["%s Energy Cost"]
@@ -656,6 +662,14 @@
   item's seed."
   nil)
 
+(def ^:dynamic *skill-modifier?*
+  "True while a skill modifier is being summarized.
+
+  The same field reads differently there: a granted skill states its own
+  recharge, \"20 Second Skill Recharge\", while a modifier changes someone
+  else's, \"+1 Second Skill Recharge\" -- the game signs only the second."
+  false)
+
 (def ^:dynamic *stat-ranges*
   "field -> [low high] for the item being summarized, or nil.
 
@@ -675,7 +689,10 @@
       ;; If a `k` can be located in the effect-string-map, we can easily turn this
       ;; `kv` pair into a string
       (if-let [msg (effect-string-map k)]
-        (format (first msg) (apply val-or-range->string v (second msg)))
+        (format (first msg) (apply val-or-range->string v
+                                   (cond-> (second msg)
+                                     (and *skill-modifier?* (= k "skillCooldownTime"))
+                                     (conj :signed))))
 
         ;; Some effects require more than 1 `kv` pair to specify
         ;; We can handle this with a bit of custom code
@@ -1362,13 +1379,12 @@
         (format "%s + %s Health Restored"
                 (percentage (lookup-and-resolve record "skillLifePercent"))
                 (number (lookup-and-resolve record "skillLifeBonus")))
-        (do
-          (when-let [v (lookup-and-resolve record "skillLifePercent")]
-            (format "%s Health Restored"
-                    (percentage v)))
+        ;; only one of the two: say whichever it is (a `do` here kept only the
+        ;; last, and a skill with just a percentage printed nothing)
+        (if-let [v (lookup-and-resolve record "skillLifePercent")]
+          (format "%s Health Restored" (percentage v))
           (when-let [v (lookup-and-resolve record "skillLifeBonus")]
-            (format "%s Health Restored"
-                    v)))))))
+            (format "%s Health Restored" v)))))))
 
 (declare skill-mods-summary effect-summary)
 
@@ -1379,8 +1395,8 @@
   [record recursion-blocks]
 
   (for [{:keys [name modifier]} (skill-modifiers record)
-        :let [lines (->> (effect-summary modifier (conj recursion-blocks :skill-mods))
-                         flatten
+        :let [lines (->> (binding [*skill-modifier?* true]
+                           (doall (flatten (effect-summary modifier (conj recursion-blocks :skill-mods)))))
                          ;; a modifier we have no phrasing for yields nothing
                          ;; rather than the word "null" under a skill name
                          (remove #(str/blank? (str %))))]
@@ -1428,8 +1444,10 @@
 (defn split-subrecords
   [record]
   (-> (->> record
-           (group-by #(cond
-                        (str/starts-with? (key %) "skillLife") "skillLife"))
+           ;; only the pair sub-record->string phrases together; another
+           ;; skillLife field (skillLifePercentBuffDuration) is an effect of
+           ;; its own and would be lost in the group
+           (group-by #(when (#{"skillLifeBonus" "skillLifePercent"} (key %)) "skillLife"))
            (s/transform [s/MAP-VALS] #(into {} %)))
       (set/rename-keys {nil :main})))
 
@@ -1599,8 +1617,13 @@
 
            ;; Additioanl sections
            ;; These have their own titles and are indented for readability
-           (when-not (recursion-blocks :pets)
-             (when-let [pet-bonus-record (dbu/record-by-name (record "petBonusName"))]
+           ;; An affix's pet bonus is summed into the item's own block above --
+           ;; the game shows one "Bonus to All Pets" -- so an affix section
+           ;; does not print it again.
+           (when-not (or (recursion-blocks :pets)
+                         (and (recursion-blocks :affix) *pet-bonus*))
+             (when-let [pet-bonus-record (or (when (empty? recursion-blocks) (:record *pet-bonus*))
+                                             (dbu/record-by-name (record "petBonusName")))]
                (concat
                 ["" "Bonus to All Pets"]
                 ;; A pet bonus rolls from the item's seed, so at the top level
@@ -1609,7 +1632,11 @@
                 ;; *pet-bonus* is nil there, so it prints its own values.
                 (let [pb (when (empty? recursion-blocks) *pet-bonus*)]
                   (indent-all
-                       (binding [*stat-ranges* (:ranges pb)]
+                       ;; *pet-bonus* is cleared inside: the pet record's own
+                       ;; summary is a fresh top level, and must not open this
+                       ;; same block again
+                       (binding [*stat-ranges* (:ranges pb)
+                                 *pet-bonus* nil]
                          (doall
                           (effect-summary (merge pet-bonus-record (:values pb))
                                           (if pb #{} (conj recursion-blocks :pets)))))))))) 
@@ -1765,17 +1792,34 @@
       ;; augmented because it carries an augment, and awakened because its
       ;; record lives under records/items/awakened, which is all that separates
       ;; those 106 from the rest.
+      ;; The rarity is the highest of the base's and its affixes' -- a common
+      ;; medal with a magic prefix is a "Magic Medal" -- except that two rare
+      ;; affixes make it "Double Rare", whatever the base, and an awakened item
+      ;; that is not part of a set says "Awakened" in place of a rarity. "Ascended" and "Augmented" come
+      ;; before it: "Ascended Epic Chest Armor". Light armour is not named;
+      ;; Heavy and Caster are. All read off the game's own tooltips.
       (let [ascended? (not= "" (str (:ascended-name item)))
             augmented? (not-empty (str (:augment-name item)))
             awakened? (str/includes? (str (:recordname base-record)) "/items/awakened/")
             lt (dbu/localization-table)
-            rarities (if ascended?
-                       ["Ascended"]
-                       (into [] (vals (select-keys base-record ["itemClassification" "armorClassification"]))))
+            rank {"Common" 0 "Magical" 1 "Rare" 2 "Epic" 3 "Legendary" 4}
+            word {"Magical" "Magic"}
+            affix-classes (keep #(some-> (get item %) not-empty str dbu/record-by-name (get "itemClassification"))
+                                [:prefix-name :suffix-name])
+            double-rare? (and (= 2 (count affix-classes)) (every? #{"Rare"} affix-classes))
+            top (->> (cons (base-record "itemClassification") affix-classes)
+                     (filter rank)
+                     ((fn [cs] (when (seq cs) (apply max-key rank cs))))
+                     ((fn [c] (when c (get word c c)))))
+            rarity (cond double-rare? (or (get lt "tagDoubleRare") "Double Rare")
+                         ;; an awakened set piece keeps its rarity, as the game shows it
+                         (and awakened? (not (base-record "itemSetName")))
+                         (or (get lt "tagStyleUniqueAwakened") "Awakened")
+                         :else (or top (base-record "itemClassification")))
+            armor (#{"Heavy" "Caster"} (base-record "armorClassification"))
             classifications (concat (when augmented? ["Augmented"])
-                                    rarities
-                                    (when awakened?
-                                      [(or (get lt "tagStyleUniqueAwakened") "Awakened")])
+                                    (when ascended? ["Ascended"])
+                                    [rarity armor]
                                     [(record-class-display-name (base-record "Class"))])]
         (str/join " " (remove nil? classifications)))
 
@@ -1867,8 +1911,16 @@
 
       ;; Requirements section
       ""
-      (when-let [level-req (base-record "levelRequirement")]
-        (format "Required Player Level: %s" (number level-req)))
+      ;; An affix can demand a higher level than its item -- a level 20 gun
+      ;; with a level 55 suffix needs level 55 -- and the game asks for the
+      ;; highest of them.
+      (when-let [level-req (->> (cons base-record
+                                      (keep #(some-> (get item %) not-empty str dbu/record-by-name)
+                                            [:prefix-name :suffix-name :modifier-name]))
+                                (keep #(get % "levelRequirement"))
+                                (filter number?)
+                                (#(when (seq %) (apply max %))))]
+        (format "Required Player Level: %s" (number (u/maybe-int level-req))))
 
       (record-cost base-record)
 
