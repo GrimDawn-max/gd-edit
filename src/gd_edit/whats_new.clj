@@ -84,7 +84,10 @@
             "granted skills' damage matches the game on many more items: off-hand"
             "  figures, pet modifiers, chance bonuses, charged attacks, retaliation"
             "  and Total Damage Modified"
-            "transmuter modifiers are no longer listed, as in game"]}
+            "transmuter modifiers are no longer listed, as in game"
+            "skill modifiers worded as in game: beams, cooldown refreshes,"
+            "  Onslaught Stacks, chance groups, negative resistances"
+            "blueprints show their ingredients and the item they craft"]}
    {:version "0.2.596"
     :items ["make-char characters can fight every Celestial boss, the Temple of"
             "  N'erf's included -- the character a build is made from now carries"
