@@ -868,7 +868,19 @@
                                    v)]
                            (if (and charge (number? v)) (* (double v) charge) v)))))
                    t dot?))]
-    (double (Math/round (* (double v) f)))
+    ;; "Total Damage Modified by 28%" (offensiveDamageMultModifier) on the
+    ;; skill multiplies its damage by 1.28 -- twice, in the game's figures:
+    ;; Ember's Calling's Dreeg's Evil Eye states 220 Chaos and 300 Burn a second
+    ;; as 10481 and 31791 on TestRolls2, x1.6384 what the character's bonuses
+    ;; make of them; Valdun's Cadence x1.44 for its 20%, the Aetherbolt
+    ;; Pendant's x0.81 for -10%. With the square, no damage figure beside any
+    ;; of the 567 "Total Damage Modified by" lines in the game's 21,662
+    ;; tooltips differs any more; without it 20 items did.
+    (let [m (lookup-and-resolve record "offensiveDamageMultModifier")
+          f (if (and (number? m) (not (zero? (double m))))
+              (* f (Math/pow (+ 1.0 (/ (double m) 100.0)) 2))
+              f)]
+      (double (Math/round (* (double v) f))))
     v))
 
 (def ^:dynamic *inline-procs*
