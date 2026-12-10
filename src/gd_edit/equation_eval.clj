@@ -9,6 +9,17 @@
   (io/resource "equation.grammar")
   :auto-whitespace :standard)
 
+(defn- lookup
+  "A variable by name. The game's names are not case-sensitive: b024b_focus
+  and b013b_shield give their skill level as `itemlevel/4+1`."
+  [variables k]
+  (if (contains? variables k)
+    (variables k)
+    (some (fn [[n v]] (when (and (string? n) (.equalsIgnoreCase ^String n ^String k)) v)) variables)))
+
+;; ".25" is a number to the game: 255 items' skill level is (itemLevel*.25)+1
+(defn- read-float [s] (Double/parseDouble s))
+
 (defn evaluate
   "Evaluate the equation"
   ([equation-string]
@@ -23,9 +34,9 @@
           :mul *
           :div /
           :exp #(Math/pow %1 %2)
-          :identifier #(variables %1)
+          :identifier #(lookup variables %1)
           :integer edn/read-string
-          :float clojure.edn/read-string
+          :float read-float
           :expr identity}))))
 
 (defn evaluate-float
@@ -43,8 +54,8 @@
            :mul (op *)
            :div (op /)
            :exp (op #(Math/pow %1 %2))
-           :identifier #(some-> (variables %1) f)
+           :identifier #(some-> (lookup variables %1) f)
            :integer edn/read-string
-           :float edn/read-string
+           :float read-float
            :expr identity}))))
 

@@ -8,5 +8,5 @@ div = mul-div <'/'> term
 exp = mul-div <'^'> term
 <term> = identifier | float | integer | <'('> add-sub <')'> | exp
 identifier = #"\w+"
-float = #"-{0,1}\d+\.\d+"
+float = #"-{0,1}\d*\.\d+"
 integer  = #"-{0,1}\d+"

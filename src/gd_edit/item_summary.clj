@@ -1648,7 +1648,11 @@
                         ;; Fury (Skill_AttackBuff, its SkillBuff_Debuf holding the
                         ;; radius) "5 Meter Target Area" (d013_focus), while the
                         ;; same buff under Skill_AttackBuffRadius reads Radius (63)
-                        (= "Skill_AttackBuff" *buff-parent-class*))
+                        (= "Skill_AttackBuff" *buff-parent-class*)
+                        ;; and a buff cast on another: the Reckless Guardian's
+                        ;; Frenzied Roar (Skill_BuffOther) "12 Meter Target Area"
+                        ;; (b024b/c_focus)
+                        (= "Skill_BuffOther" *buff-parent-class*))
                   " Meter Target Area" " Meter Radius"))
            ;; one decimal, as a target area: Eon Bolt's 0.25 reads "0.3 Meter
            ;; Radius" (f304a_ring, 50 tooltips)
@@ -2220,7 +2224,10 @@
                                               (= 1 (some-> (get b "isPetDisplayable") long)) b)]
                             :when shown
                             :let [lines (->> (binding [*skill-damage* (if player? (character-damage-bonuses) pb)
-                                                       *pet-ability?* (not player?)]
+                                                       *pet-ability?* (not player?)
+                                                       ;; shown from its buff: the parent's class decides its
+                                                       ;; words, as for a skill's own buff
+                                                       *buff-parent-class* (when (identical? shown b) (some-> (get r "Class") str))]
                                                (doall (flatten (effect-summary (at shown (skill-level i))
                                                                                (conj recursion-blocks :item-skill :buff-skill)))))
                                              (remove #(str/blank? (str %))))
@@ -2758,13 +2765,17 @@
                                   (assoc "itemSkillLevel" (record "itemSkillLevel")))]
                  (concat
                   ["" "Granted Skills"
-                   (indent (dbu/skill-name-from-record item-skill))]
+                   ;; a skill may have no name or description: b200_focus's
+                   ;; Malformed Effigy grants one, and the game's lines for it
+                   ;; are blank
+                   (indent (or (dbu/skill-name-from-record item-skill) ""))]
 
                   ;; Include skill description
                   ;; the game's colour codes ("^o") are markup, not text
                   (map indent
-                       (u/wrap-line 78 (some-> (dbu/skill-description-from-record item-skill)
-                                               (str/replace #"\^[a-zA-Z]" ""))))
+                       (u/wrap-line 78 (or (some-> (dbu/skill-description-from-record item-skill)
+                                                   (str/replace #"\^[a-zA-Z]" ""))
+                                           "")))
 
                   ;; Add the actual effect summary
                   [""]
