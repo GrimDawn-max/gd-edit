@@ -413,7 +413,14 @@
         set-records (for [[r worn] (set-bonuses items)
                           :when (= 1 (some-> (at-level (get r "itemSkillModifierControl") worn) long))]
                       r)]
-    (for [rec (concat (keep #(some-> (:basename %) not-empty str dbu/record-by-name) items)
+    ;; an ascended mastery affix names one too: TestTwoHand's shoulders
+    ;; and gloves each give Presence of Virtue +30% to All Retaliation
+    ;; Damage (a302a), and the sheet's +587% is 60 short without them
+    (for [rec (concat (for [it items
+                            k [:basename :ascended-name]
+                            :let [r (some-> (get it k) not-empty str dbu/record-by-name)]
+                            :when r]
+                        r)
                       set-records)
           i (range 1 8)
           :let [target (some-> (get rec (str "modifiedSkillName" i)) not-empty str str/lower-case)
