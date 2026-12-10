@@ -1408,13 +1408,14 @@
                                    (Math/round (+ (* hi (/ (double v) 100.0)) fixed)))))]
            ;; Which hands the game states follows the skill's attack animation,
            ;; read off 161 granted skills in the TestRolls2 dumps (a shield in
-           ;; the off hand): a shield slam (Slam; Gavel of Justice's Forcewave)
+           ;; the off hand): a shield slam (Slam; Gavel of Justice's Forcewave;
+           ;; Ice Thorn Smash's ShatteringSmash, all six items granting it)
            ;; strikes with the off hand alone; a wave (but not a breath), a
            ;; charge, a rush, SlamWPS and ShieldSmash state both; the rest --
            ;; Flame Breath, Rebuke, Ring of Steel -- the main hand alone.
            (let [cls (str (get record "Class"))
                  anim (str (get record "skillSpecialAnimationName"))
-                 off-only? (and off (#{"Slam" "Forcewave"} anim))
+                 off-only? (and off (#{"Slam" "Forcewave" "ShatteringSmash"} anim))
                  both? (and off (or (#{"SlamWPS" "ShieldSmash"} anim)
                                     (#{"Skill_AttackWeaponCharge" "Skill_AttackPathCharge"} cls)
                                     (and (= "Skill_AttackWave" cls)
@@ -1581,7 +1582,15 @@
            (let [stem (str who "Slow" t)
                  d (num (str stem "DurationMin"))]
              (when (and (number? v) d (pos? d))
-               (let [scale #(if (= who "offensive") (skill-scaled record t % true) %)
+               (let [;; retaliation over time is raised as flat retaliation is,
+                     ;; per second: Malediction's 660 Poison a second reads
+                     ;; 12540 over 5 seconds on TestRolls2 (+280% All
+                     ;; Retaliation), and likewise the 5 other items' (334 a
+                     ;; second 6345, Internal Trauma 442 a second 8400)
+                     rf (when (= who "retaliation") (get-in *skill-damage* [:retaliation-factors t]))
+                     scale #(cond (= who "offensive") (skill-scaled record t % true)
+                                  (and rf (number? %)) (double (Math/round (* (double %) rf)))
+                                  :else %)
                      mx (some-> (num (str stem "Max")) scale)
                      v (scale v)
                      total (* (double v) d)
