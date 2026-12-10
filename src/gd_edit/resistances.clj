@@ -367,17 +367,27 @@
         :let [rec (some-> (get it k) not-empty str dbu/record-by-name)
               skill (some-> rec (get "itemSkillName") not-empty str)
               sr (some-> skill dbu/record-by-name)]
-        :when (and sr (contains? granted-skill-classes (str (get sr "Class"))))]
-    ;; the item names the level it grants the skill at: Colossal Grasp's
-    ;; itemSkillLevelEq is "2", and its Colossal Might is +60% Physical in game,
-    ;; the level-2 value, not the 35 of level 1
-    [sr (let [eq (get rec "itemSkillLevelEq")
-              n (cond (number? eq) eq
-                      (string? eq) (or (try (Double/parseDouble (str/trim eq)) (catch Exception _ nil))
-                                       (try ((requiring-resolve 'gd-edit.equation-eval/evaluate)
-                                             eq {"itemLevel" (get rec "itemLevel")})
-                                            (catch Throwable _ nil))))]
-          (max 1 (long (or n 1))))]))
+        :when (and sr (contains? granted-skill-classes (str (get sr "Class"))))
+        ;; the item names the level it grants the skill at: Colossal Grasp's
+        ;; itemSkillLevelEq is "2", and its Colossal Might is +60% Physical in game,
+        ;; the level-2 value, not the 35 of level 1
+        :let [level (let [eq (get rec "itemSkillLevelEq")
+                          n (cond (number? eq) eq
+                                  (string? eq) (or (try (Double/parseDouble (str/trim eq)) (catch Exception _ nil))
+                                                   (try ((requiring-resolve 'gd-edit.equation-eval/evaluate)
+                                                         eq {"itemLevel" (get rec "itemLevel")})
+                                                        (catch Throwable _ nil))))]
+                      (max 1 (long (or n 1))))
+              ;; a granted toggle may hold its values on a buff record, as the
+              ;; player's own do (active-buffs): the Mark of the Storm relic's
+              ;; Stormcaller Aura is a bare Skill_BuffRadiusToggled whose buff
+              ;; holds 24-65 Lightning, 106 Electrocute and +150% Lightning,
+              ;; Cold, Electrocute and Frostburn -- exactly what TestFocus's
+              ;; sheet holds beyond the rest (Electrocute +2291%, Frostburn
+              ;; +1643%)
+              b (some-> (get sr "buffSkillName") not-empty str dbu/record-by-name)]
+        r (remove nil? [sr (when-not (str/includes? (str (get b "Class")) "Debuf") b)])]
+    [r level]))
 
 (defn- item-modifiers
   "Skill modifiers an item grants, for skills the character has running.
@@ -393,10 +403,18 @@
                            :when (and (pos? (long (or (:level s) 0)))
                                       (or (:skill-active s)
                                           (= "Skill_Passive" (str (get (dbu/record-by-name (:skill-name s)) "Class")))))]
-                       (str/lower-case (str (:skill-name s)))))]
-    (for [it items
-          :let [rec (some-> (:basename it) not-empty str dbu/record-by-name)]
-          :when rec
+                       (str/lower-case (str (:skill-name s)))))
+        ;; A set names modifiers the same way, switched on by
+        ;; itemSkillModifierControl at the number of pieces worn (0 0 0 1: the
+        ;; fourth piece). TestNight wears all four of Gloom Knight, whose
+        ;; modifier to Field Command (running) is "100% Cold Damage converted
+        ;; to Acid Damage": the game's sheet shows no Cold Damage at all, where
+        ;; the pieces' own 49% Cold -> Acid leaves half of it.
+        set-records (for [[r worn] (set-bonuses items)
+                          :when (= 1 (some-> (at-level (get r "itemSkillModifierControl") worn) long))]
+                      r)]
+    (for [rec (concat (keep #(some-> (:basename %) not-empty str dbu/record-by-name) items)
+                      set-records)
           i (range 1 8)
           :let [target (some-> (get rec (str "modifiedSkillName" i)) not-empty str str/lower-case)
                 m (some-> (get rec (str "modifierSkillName" i)) not-empty str dbu/record-by-name)]
@@ -465,7 +483,20 @@
   positive ones are taken: a modifier that lowers a resistance is lowering an
   enemy's. It applies only while the skill it modifies is switched on."
   [character bonuses]
-  (let [running (running-families character)]
+  (let [running (running-families character)
+        ;; A toggle whose buff is a SkillBuff_Debuf works on enemies, and so do
+        ;; its modifiers: TestNight runs Veil of Shadow, and its Night's Chill
+        ;; (111 Cold, 80 Frostburn at its level) is in none of the character's
+        ;; damage -- the sheet's Acid and Poison are exactly what is left
+        ;; without them.
+        on-enemies (set (for [s (:skills character)
+                              :when (:skill-active s)
+                              :let [r (dbu/record-by-name (:skill-name s))
+                                    b (some-> (get r "buffSkillName") not-empty dbu/record-by-name)]
+                              :when (str/includes? (str (get b "Class")) "Debuf")
+                              f (family (:skill-name s) r)]
+                          f))
+        running (into #{} (remove on-enemies) running)]
     (for [s (:skills character)
           :when (and (:enabled s)
                      (pos? (long (or (:level s) 0)))
@@ -522,7 +553,7 @@
   [source]
   (get-in source [:item ::hand]))
 
-(declare sources-for)
+(declare sources-for sources-for*)
 
 (defn stat-sources
   "Every place a character's stats come from, grouped by what kind of place it is.
@@ -538,7 +569,59 @@
   [character]
   (sources-for character (active-items character)))
 
+(def ^:private weapon-flag-classes
+  "A skill record's weapon flags, by the item Class each one admits."
+  {"Axe" #{"WeaponMelee_Axe"} "Mace" #{"WeaponMelee_Mace"} "Sword" #{"WeaponMelee_Sword"}
+   "Dagger" #{"WeaponMelee_Dagger"} "Scepter" #{"WeaponMelee_Scepter"}
+   "Ranged1h" #{"WeaponHunting_Ranged1h"} "Ranged2h" #{"WeaponHunting_Ranged2h"}
+   "Axe2h" #{"WeaponMelee_Axe2h"} "Mace2h" #{"WeaponMelee_Mace2h"}
+   "Sword2h" #{"WeaponMelee_Sword2h"} "Spear2h" #{"WeaponHunting_Spear"}})
+
+(defn weapon-requirement-met?
+  "Whether a skill record's weapon flags (Mace2h, Shield, dualWieldOnly...)
+  admit what `character` holds: true without flags, else when any one flag
+  does. The game applies such a skill only with the right weapon: TestShield's
+  Gladiator's Persistence (\"a two-handed melee and two-handed ranged weapon
+  passive bonus\": Axe2h Mace2h Spear2h Sword2h Ranged2h) adds 18-22 Physical,
+  and its sheet's Physical 6561 - 11294 with a one-handed mace is exactly what
+  it comes to without them. TestNight's Dual Blades (dualWieldOnly, two
+  swords) does count: its 66 Pierce is in the sheet's Acid."
+  [character record]
+  (let [flags (filter #(= 1 (get record %))
+                      (concat (keys weapon-flag-classes)
+                              ["Shield" "Offhand" "dualWieldOnly" "dualRangedOnly"
+                               "dualRangedOrRanged2hOnly" "dualRangedOrAllRangedOnly"]))]
+    (or (empty? flags)
+        (let [{:keys [main off]} (weapon-hands character)
+              cls (fn [it] (some-> it :basename not-empty dbu/record-by-name (get "Class") str))
+              main (cls main)
+              off (cls off)
+              melee1h #{"WeaponMelee_Axe" "WeaponMelee_Mace" "WeaponMelee_Sword"
+                        "WeaponMelee_Dagger" "WeaponMelee_Scepter"}
+              dual-melee (boolean (and (melee1h main) (melee1h off)))
+              dual-ranged (= "WeaponHunting_Ranged1h" main off)]
+          (boolean
+           (some (fn [f]
+                   (case f
+                     "Shield" (= off "WeaponArmor_Shield")
+                     "Offhand" (= off "WeaponArmor_Offhand")
+                     "dualWieldOnly" dual-melee
+                     "dualRangedOnly" dual-ranged
+                     "dualRangedOrRanged2hOnly" (or dual-ranged (= main "WeaponHunting_Ranged2h"))
+                     "dualRangedOrAllRangedOnly" (contains? #{"WeaponHunting_Ranged1h" "WeaponHunting_Ranged2h"} main)
+                     (contains? (weapon-flag-classes f) main)))
+                 flags))))))
+
 (defn- sources-for
+  [character items]
+  (let [srcs (sources-for* character items)]
+    (into {} (for [[k ss] srcs]
+               [k (filter #(or (nil? (:record %))
+                               (= k :sets) (= k :attachments) (= k :masteries)
+                               (weapon-requirement-met? character (:record %)))
+                          ss)]))))
+
+(defn- sources-for*
   [character items]
   (let [bonuses (level-bonuses items)]
     {:gear (for [it items] {:values (item-stats/rolled-stats it) :item it})

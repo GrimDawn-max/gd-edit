@@ -273,10 +273,38 @@
   "{:totals {field pct} :cunning c :spirit s :retaliation [lo hi]} for
   `character`: what a granted skill's damage is raised by. See the note above."
   [character]
-  (let [st (compute character)]
-    {:totals (apply merge-with + {}
-                    (for [[_ sources] (res/stat-sources character)]
-                      (res/collect sources damage-bonus-fields)))
+  (let [st (compute character)
+        ;; A bonus a record gives only by chance ("offensiveLightningModifier
+        ;; Chance 30": Tempest's 30% Chance of +250% Lightning, Stormcaller's
+        ;; Pact's 33% Chance of +450%) is not on the character sheet: TestFocus's
+        ;; reads Lightning +2559%, exactly its other sources' 2001 + Elemental
+        ;; 419 + All Damage 139, while its Cold, Electrocute and Frostburn, which
+        ;; no chance touches, are what they always were. So the sheet's weapon
+        ;; damage leaves it out (:sure-totals).
+        ;; A granted skill's tooltip counts it at its chance instead: TestFocus's
+        ;; c305_necklace Lightning is 853 in game, 225% more than the sheet's
+        ;; bonuses give, which is Tempest's 250 x 30% = 75 and the Pact's 450 x
+        ;; 33% = 148.5 (and 2 of relic roll); TestRetal2H's 750 is Tempest's 75
+        ;; above its sheet's +2659%. Both hold for all 219 such lines.
+        chancy (fn [r] (for [f damage-bonus-fields
+                             :let [c (get r (str f "Chance"))]
+                             :when (and (number? c) (< 0.0 (double c) 100.0))]
+                         [f (/ (double c) 100.0)]))
+        sure (fn [s] (if-let [r (:record s)]
+                       (assoc s :record (apply dissoc r (map first (chancy r))))
+                       s))
+        weighted (fn [s] (if-let [r (:record s)]
+                           (assoc s :record (reduce (fn [r [f w]]
+                                                      (update r f #(if (sequential? %)
+                                                                     (mapv (fn [v] (* w (double v))) %)
+                                                                     (* w (double %)))))
+                                                    r (chancy r)))
+                           s))
+        totals (fn [f] (apply merge-with + {}
+                              (for [[_ sources] (res/stat-sources character)]
+                                (res/collect (map f sources) damage-bonus-fields))))]
+    {:totals (totals weighted)
+     :sure-totals (totals sure)
      :cunning (double (get-in st [:exact :cunning]))
      :spirit (double (get-in st [:exact :spirit]))
      :retaliation (retaliation-range character)
@@ -412,55 +440,180 @@
                          scale (if (> total 100.0) (/ 100.0 total) 1.0)]]
                [in (reduce (fn [m [_ out p]] (update m out (fnil + 0.0) (/ (* p scale) 100.0))) {} cs)]))))
 
+(def ^:private dot-of-hit
+  "The damage over time a conversion of a hit type carries its DoT to."
+  #{"Physical" "Fire" "Cold" "Lightning" "Poison" "Life"})
+
+(defn- held-weapon-sources
+  "A held weapon's own damage as a source: its record's offensive<Type>Min/Max
+  (\"110-142 Physical Damage\" on Mad Queen's Claw) are not rolled, so they are
+  not among its rolled stats, though they are the core of the hand's attack.
+  TestShield's Scion of Ruinous Crags 60-226 and TestNight's two 110-142 are
+  what each character's sheet was short of."
+  [hands]
+  (for [h [:main :off]
+        :let [it (get hands h)] :when it
+        :let [r (dbu/record-by-name (:basename it))
+              rolled (or (item-stats/rolled-stats it) {})
+              vals (into {} (for [t hit-types, e ["Min" "Max"]
+                                  :let [f (str "offensive" t e)]
+                                  :when (and (number? (get r f)) (not (contains? rolled f)))]
+                              [f (get r f)]))]
+        :when (seq vals)]
+    {:values vals :item it}))
+
+(defn- chance-weight
+  "What share of a source's flat damage `stem` (offensiveFire, offensiveSlow-
+  Physical...) the sheet counts. A damage with only a chance counts at that
+  chance; of an XOR group -- \"one of these\" -- only the first counts.
+  Presence of Virtue's buff holds 73 Internal Trauma and 73 Bleeding, XOR, each
+  at 50%: TestShield's sheet reads Trauma 2392, 76 + 36.5 at its +1457%, and no
+  Bleed at all."
+  [source stem]
+  (if-let [r (:record source)]
+    (let [first-xor (first (filter #(= 1 (get r (str % "XOR")))
+                                   (concat (map #(str "offensive" %) hit-types)
+                                           (map #(str "offensiveSlow" %) dot-types))))
+          c (get r (str stem "Chance"))]
+      (cond
+        (and (= 1 (get r (str stem "XOR"))) (not= stem first-xor)) 0.0
+        (and (number? c) (< 0.0 (double c) 100.0)) (/ (double c) 100.0)
+        :else 1.0))
+    ;; an item's rolled "25% Chance of 545 Internal Trauma over 5 Seconds"
+    ;; (offensiveSlowPhysicalChance 25 among its rolled stats) the same:
+    ;; TestLow64's sheet is 613 short of the mace's whole 109 a second, which
+    ;; is its other 75% at the character's Trauma and Burn
+    (let [c (get (:values source) (str stem "Chance"))]
+      (if (and (number? c) (< 0.0 (double c) 100.0)) (/ (double c) 100.0) 1.0))))
+
 (defn weapon-damage
   "{:main [lo hi] :off [lo hi] :off-fixed x} -- the damage of one attack with
   each hand, as the game states it; :off is nil with nothing in the off hand.
   :off-fixed is the part of the off hand's figure a skill's percentage does not
-  raise (a shield's converted 1 Physical), zero otherwise. `extra`, {field
-  pct}, is added to the character's bonuses: a skill's own. See above."
+  raise (the converted share of its 1 Physical), zero otherwise. `extra`,
+  {field pct}, is added to the character's bonuses: a skill's own. See above."
   ([character] (weapon-damage character nil))
   ([character extra]
-  (let [bonuses (cond-> (damage-bonuses character)
+  (let [bonuses (cond-> (let [b (damage-bonuses character)] (assoc b :totals (:sure-totals b)))
                   (seq extra) (update :totals #(merge-with + % extra)))
         conv (conversions character)
-        sources (for [[_ srcs] (res/stat-sources character), s srcs] s)
         hands (res/weapon-hands character)
+        sources (concat (for [[_ srcs] (res/stat-sources character), s srcs] s)
+                        (held-weapon-sources hands))
         factor (fn [t dot?] (or (skill-damage-factor bonuses (constantly nil) t dot?) 1.0))
+        ;; type -> [lo hi], each type's share moved by the character's conversions
+        convert (fn [m dot?]
+                  (reduce (fn [acc [t r]]
+                            (let [outs (cond->> (get conv t {})
+                                         dot? (into {} (filter (comp dot-of-hit key))))
+                                  kept (- 1.0 (reduce + 0.0 (vals outs)))]
+                              (reduce (fn [acc [o p]] (update acc o (fnil #(mapv + % (mapv (partial * p) r)) [0.0 0.0])))
+                                      (update acc t (fnil #(mapv + % (mapv (partial * kept) r)) [0.0 0.0]))
+                                      outs)))
+                          {} m))
+        off-class (str (get (some-> (get-in hands [:off :basename]) not-empty dbu/record-by-name) "Class"))
+        ;; what the off hand holds attacks: a shield or a weapon. A caster
+        ;; off-hand does not, and what it carries reaches the main hand like
+        ;; anything worn: TestFocus's sheet holds Eldrun's Texts' Silvercore
+        ;; Bolts 10 Pierce (Pierce Damage 51)
+        attacks? (contains? #{"WeaponArmor_Shield" "WeaponMelee_Axe" "WeaponMelee_Mace" "WeaponMelee_Sword"
+                              "WeaponMelee_Dagger" "WeaponMelee_Scepter" "WeaponHunting_Ranged1h"}
+                            off-class)
+        ;; a two-handed weapon is saved in both hands; the second is not a
+        ;; second weapon for the hand's own attack
+        two-handed? (contains? #{"WeaponMelee_Axe2h" "WeaponMelee_Mace2h" "WeaponMelee_Sword2h"
+                                 "WeaponHunting_Ranged2h" "WeaponHunting_Spear"}
+                               off-class)
         one-hand
         (fn [h]
-          (let [srcs (remove #(or (let [x (res/hand %)] (and x (not= x h)))
+          (let [srcs (remove #(or (let [x (res/hand %)]
+                                    (and x (not= h :both) (not= x h)
+                                         (or (= x :main) attacks? two-handed?)))
                                   ;; Vindictive Flame (Skill_OnHitAttackRadius) is a strike
                                   ;; when hit: its 65 Fire and 30 Physical are that strike's,
                                   ;; not the attack's (TestRolls2's sheet carries neither),
                                   ;; though its retaliation is the character's
-                                  (str/starts-with? (str (get (:record %) "Class")) "Skill_OnHit"))
+                                  (str/starts-with? (str (get (:record %) "Class")) "Skill_OnHit")
+                                  ;; likewise an aura that strikes around the
+                                  ;; character: Whirling Blades' 155 Pierce and 145
+                                  ;; Bleeding are its own, and TestRetal's sheet
+                                  ;; reads Pierce 93 and Bleed 85, its Seal of
+                                  ;; Blades' 10 of each alone
+                                  (= "Skill_BuffAttackRadiusToggled" (str (get (:record %) "Class"))))
                              sources)
-                sum (fn [stem] (reduce (fn [[a b] s] (if-let [[x y] (flat-range s stem)] [(+ a x) (+ b y)] [a b]))
+                sum (fn [stem] (reduce (fn [[a b] s]
+                                         (if-let [[x y] (flat-range s stem)]
+                                           (let [w (chance-weight s stem)] [(+ a (* w x)) (+ b (* w y))])
+                                           [a b]))
                                        [0.0 0.0] srcs))
                 hits (into {} (for [t (conj hit-types "Elemental")]
                                 [t (mapv + (sum (str "offensive" t)) (sum (str "offensiveBase" t)))]))
+                ;; a weapon's "40-46 Physical Damage" (offensiveBonusPhysical) is
+                ;; Physical like any other: TestShield's sheet holds it
+                hits (update hits "Physical" #(mapv + % (sum "offensiveBonusPhysical")))
                 hits (cond-> hits
                        (and (= h :main) (nil? (:main hands))) (update "Physical" #(mapv + % [1.0 1.0])))
-                elemental (mapv #(/ % 3.0) (get hits "Elemental"))
-                hits (reduce #(update %1 %2 (fn [r] (mapv + r elemental))) (dissoc hits "Elemental")
-                             ["Fire" "Cold" "Lightning"])
-                converted (reduce (fn [m [t r]]
-                                    (let [outs (get conv t {})
-                                          kept (- 1.0 (reduce + 0.0 (vals outs)))]
-                                      (reduce (fn [m [o p]] (update m o (fnil #(mapv + % (mapv (partial * p) r)) [0.0 0.0])))
-                                              (update m t (fnil #(mapv + % (mapv (partial * kept) r)) [0.0 0.0]))
-                                              outs)))
-                                  {} hits)
+                ;; Elemental is a third each of Fire, Cold and Lightning, and
+                ;; so is what a conversion makes Elemental: TestRetal2H's Seals
+                ;; of Resonance move 19% of its 234-256 Physical to Elemental,
+                ;; and its sheet's Fire 267 - 283 and Cold 283 - 300 are a third
+                ;; of that each on top of a third of its 26 Elemental
+                thirds (fn [m]
+                         (let [e (mapv #(/ % 3.0) (get m "Elemental" [0.0 0.0]))]
+                           (reduce #(update %1 %2 (fnil (fn [r] (mapv + r e)) [0.0 0.0])) (dissoc m "Elemental")
+                                   ["Fire" "Cold" "Lightning"])))
+                ;; Elemental's own conversion comes first, then its thirds
+                ;; convert as Fire, Cold and Lightning do. TestArcane's 72
+                ;; Elemental at 90.5% Elemental -> Aether leaves 6.85, and its
+                ;; Cold third goes 79.5% to Aether with the Cold: the sheet's
+                ;; Cold 46 - 53 is that 0.47 and a third of the 9.9% of its
+                ;; axe's 122-142 Physical that turns Elemental, which converts
+                ;; no further
+                hits (let [outs (dissoc (get conv "Elemental" {}) "Elemental")
+                           kept (- 1.0 (reduce + 0.0 (vals outs)))]
+                       (thirds (reduce (fn [m t]
+                                         (let [r (get m t [0.0 0.0])]
+                                           (reduce (fn [m [o p]] (update m o (fnil #(mapv + % (mapv (partial * p) r)) [0.0 0.0])))
+                                                   (assoc m t (mapv (partial * kept) r))
+                                                   outs)))
+                                       hits ["Elemental" "Fire" "Cold" "Lightning"])))
                 raised (fn [m dot?] (reduce (fn [acc [t r]] (mapv + acc (mapv (partial * (factor t dot?)) r))) [0.0 0.0] m))
-                dots (into {} (for [t dot-types] [t (sum (str "offensiveSlow" t))]))]
-            (mapv + (raised converted false) (raised dots true))))
-        ;; a shield's own 1 Physical: what stays Physical is raised with the
-        ;; rest, what converts is not -- see above
-        shield? (= "WeaponArmor_Shield" (str (get (some-> (get-in hands [:off :basename]) not-empty dbu/record-by-name) "Class")))
+                dots (into {} (for [t dot-types] [t (sum (str "offensiveSlow" t))]))
+                ;; a conversion moves the type's damage over time too: TestNight's
+                ;; 100% Physical -> Acid makes its 37-48 Internal Trauma Poison,
+                ;; and its sheet's Poison 2777 - 3057 is (72 + 37-48) x 25.47
+                dots (merge (select-keys dots ["Bleeding"]) (convert (dissoc dots "Bleeding") true))]
+            (mapv + (raised (thirds (convert hits false)) false) (raised dots true))))
         outs (get conv "Physical" {})
         kept (* (- 1.0 (reduce + 0.0 (vals outs))) (factor "Physical" false))
-        moved (reduce + 0.0 (for [[o p] outs] (* p (factor o false))))]
+        ;; what is made Elemental is a third each of Fire, Cold and Lightning
+        ;; and raised as each: TestArcane's off hand was 0.8 short at every
+        ;; percentage (64402 against 64403, 2174 against 2175), its 9.9% of 1
+        ;; Physical at +404% Elemental where its three come to 13.14 a point
+        moved (reduce + 0.0 (for [[o p] outs]
+                              (* p (if (= o "Elemental")
+                                     (/ (reduce + (map #(factor % false) ["Fire" "Cold" "Lightning"])) 3.0)
+                                     (factor o false)))))]
     {:main (one-hand :main)
-     :off (when (:off hands)
-            (cond-> (one-hand :off) shield? (->> (mapv + [kept kept]))))
-     :off-fixed (if (and (:off hands) shield?) moved 0.0)})))
+     ;; with nothing in the main hand, its fist's 1 Physical is in :main whole,
+     ;; but the share a conversion moves is not raised by a skill's percentage,
+     ;; as on the off hand: TestInquis (its gun refused) has a sheet of 574 -
+     ;; 651, and in game 25% Main Hand Damage is 145 - 164 where 300% is 1720 -
+     ;; 1950, which is 572.7 - 649.5 raised and 1.7 not
+     :main-fixed (if (nil? (:main hands)) moved 0.0)
+     :off (when (and (:off hands) attacks?)
+            (cond-> (one-hand :off) attacks? (->> (mapv + [kept kept]))))
+     :off-fixed (if (and (:off hands) attacks?) moved 0.0)
+     ;; with a weapon in each hand, a skill that does not strike with a
+     ;; weapon -- a projectile, a nova, a spell -- takes both weapons' damage
+     ;; at once: TestNight's c019_shoulder 25% Main Hand Damage is 4822 - 5537
+     ;; in game, 19288 - 22148 a whole, which is the main hand's 14817 - 16431
+     ;; and the off-hand Mad Queen's Claw's own 110-142 Physical, 18-27 Acid
+     ;; and its Gallstone and Spinedust (4473 - 5717 at TestNight's bonuses);
+     ;; with a shield it is the main hand alone (TestRolls2). A two-handed
+     ;; weapon, saved in both hands, is counted twice this way: TestTwoHand's
+     ;; c019_shoulder reads 25% Main Hand Damage (6166 - 15436), a whole
+     ;; 24664 - 61744, where its weapon attacks read 16382 - 35400
+     :both (when (or two-handed?
+                     (and (:off hands) (not= off-class "WeaponArmor_Shield") attacks?))
+             (one-hand :both))})))

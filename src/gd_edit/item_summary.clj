@@ -1487,8 +1487,10 @@
      ;; hand. A modifier's "30% Weapon Damage" stays as it is -- the game states
      ;; it without figures.
      (when (and (= k "weaponDamagePct") (number? v) (not *skill-modifier?*))
-       (when-let [{:keys [main off off-fixed]} (some-> (:weapon *skill-damage*) deref)]
-         (let [line (fn [label [lo hi] fixed]
+       (when-let [{:keys [main main-fixed off off-fixed both]} (some-> (:weapon *skill-damage*) deref)]
+         (let [main-fixed (or main-fixed 0.0)
+               main (when main (mapv #(- % main-fixed) main))
+               line (fn [label [lo hi] fixed]
                       (str (yellow (str (n->str v) "%")) " " label
                            (format " (%d - %d)" (Math/round (+ (* lo (/ (double v) 100.0)) fixed))
                                    (Math/round (+ (* hi (/ (double v) 100.0)) fixed)))))]
@@ -1499,16 +1501,43 @@
            ;; strikes with the off hand alone; a wave (but not a breath), a
            ;; charge, a rush, SlamWPS and ShieldSmash state both; the rest --
            ;; Flame Breath, Rebuke, Ring of Steel -- the main hand alone.
+           ;;
+           ;; With a weapon in each hand it goes otherwise, read off 2,100
+           ;; skill lines in the TestNight dumps (two one-handed swords). A
+           ;; skill that strikes with the weapon -- a weapon attack, a weapon
+           ;; pool attack, a wave, a charge, a leap, a throw, a stomp -- uses
+           ;; each hand's own damage; a weapon attack (Skill_AttackWeapon*,
+           ;; Skill_WPAttack_*, Skill_WeaponPool_*, but not a sweep or a
+           ;; reaping arc) and a wave (not a breath) state both hands, Lethal
+           ;; Gambit the off hand alone, the rest the main hand. Anything else
+           ;; -- a projectile, a nova, a chain, a spell -- states one "Main
+           ;; Hand Damage" figure that is both weapons together (`both`, see
+           ;; character-stats/weapon-damage). A two-handed weapon, saved in
+           ;; both hands, goes the same way for these: TestTwoHand's game
+           ;; figures are its `both`, not its main hand.
            (let [cls (str (get record "Class"))
                  anim (str (get record "skillSpecialAnimationName"))
-                 off-only? (and off (#{"Slam" "Forcewave" "ShatteringSmash"} anim))
-                 both? (and off (or (#{"SlamWPS" "ShieldSmash"} anim)
-                                    (#{"Skill_AttackWeaponCharge" "Skill_AttackPathCharge"} cls)
-                                    (and (= "Skill_AttackWave" cls)
-                                         (not (str/starts-with? anim "Breath")))))]
+                 strikes? (or (re-find #"^Skill_(AttackWeapon|WPAttack_|WeaponPool_|AttackWave|AttackPathCharge|AttackRadiusLeap|AttackRadiusTeleport|AttackRadiusSpin)" cls)
+                              (and (re-find #"^Skill_Attack(Radius|Projectile)" cls)
+                                   (not (str/blank? anim))
+                                   (not (#{"Groundripper" "GroundSlam" "Sunspot"} anim))))
+                 dual? (some? both)
+                 off-only? (and off (if dual?
+                                      (and strikes? (= anim "LethalGambit"))
+                                      (#{"Slam" "Forcewave" "ShatteringSmash"} anim)))
+                 both? (and off (if dual?
+                                  (and strikes?
+                                       (or (and (= "Skill_AttackWave" cls) (not (str/starts-with? anim "Breath")))
+                                           (and (re-find #"^Skill_(AttackWeapon|WPAttack_|WeaponPool_)" cls)
+                                                (not (#{"AttackSweep" "ReapingArc"} anim)))))
+                                  (or (#{"SlamWPS" "ShieldSmash"} anim)
+                                      (#{"Skill_AttackWeaponCharge" "Skill_AttackPathCharge"} cls)
+                                      (and (= "Skill_AttackWave" cls)
+                                           (not (str/starts-with? anim "Breath"))))))]
              (str/join "\n" (cond off-only? [(line "Off-Hand Damage" off (or off-fixed 0.0))]
-                                  both?     [(line "Main Hand Damage" main 0.0) (line "Off-Hand Damage" off (or off-fixed 0.0))]
-                                  :else     [(line "Main Hand Damage" main 0.0)]))))))
+                                  both?     [(line "Main Hand Damage" main main-fixed) (line "Off-Hand Damage" off (or off-fixed 0.0))]
+                                  (and dual? (not strikes?)) [(line "Main Hand Damage" both 0.0)]
+                                  :else     [(line "Main Hand Damage" main main-fixed)]))))))
 
      ;; ---- "80% of Retaliation Damage added to Attack (3517 - 3517)": the
      ;; character's retaliation, when one is loaded
