@@ -840,20 +840,33 @@
                    ;; likewise a running granted buff: Void Weapons' +75% Chaos is
                    ;; in the totals while the Riftstone is worn, and its 4-16 Chaos
                    ;; reads 116-465 in game, not the 119-477 of counting it twice
-                   (if (or (= "Skill_Passive" (str (get record "Class")))
-                           (contains? (:counted *skill-damage*) (:recordname record)))
+                   ;; -- but only one the character carries: Harbinger's Grasp, not
+                   ;; worn, adds its passive's +52% Chaos to its own 10-28 Chaos,
+                   ;; 296-829 in game where leaving it out gives 291-814
+                   (if (contains? (:counted *skill-damage*) (:recordname record))
                      (constantly nil)
                      ;; a bonus the skill has only a chance of counts at that
                      ;; chance: Touch of Chaos's "40% Chance of +320% to All
                      ;; Damage" makes its 33-135 Chaos 1002-4098 on TestRolls2,
                      ;; +128% on the character's own, as on all five items
                      ;; granting it
-                     (fn [f]
-                       (let [v (lookup-and-resolve record f)
-                             c (lookup-and-resolve record (str f "Chance"))]
-                         (if (and (number? v) (number? c) (< 0.0 (double c) 100.0))
-                           (* (double v) (/ (double c) 100.0))
-                           v))))
+                     ;;
+                     ;; A charged attack's bonuses count at its top charge:
+                     ;; Belgothian's Strikes' +110% Physical and Pierce at 115%
+                     ;; make its 40-45 Physical 358-403 and 26 Pierce 198, and
+                     ;; Runic Bolts' +180% Burn its 100 a second 6165 over 3
+                     ;; seconds, all as in game (nine items)
+                     (let [charge (when (= "Skill_WeaponPool_ChargedScaling" (str (get record "Class")))
+                                    (let [m (get record "skillChargeMultipliers")]
+                                      (when (and (vector? m) (seq m) (number? (peek m)))
+                                        (/ (double (peek m)) 100.0))))]
+                       (fn [f]
+                         (let [v (lookup-and-resolve record f)
+                               c (lookup-and-resolve record (str f "Chance"))
+                               v (if (and (number? v) (number? c) (< 0.0 (double c) 100.0))
+                                   (* (double v) (/ (double c) 100.0))
+                                   v)]
+                           (if (and charge (number? v)) (* (double v) charge) v)))))
                    t dot?))]
     (double (Math/round (* (double v) f)))
     v))
@@ -1605,8 +1618,7 @@
                    ;; (+280% All Retaliation), Stoneguard's 1400 with +250%
                    ;; 8820. Elemental is stated as a third, as its damage is:
                    ;; Ultos' Shield's 500 with +400% reads 1300.
-                   own (when (and f (not= "Skill_Passive" (str (get record "Class")))
-                                  (not (contains? (:counted *skill-damage*) (:recordname record))))
+                   own (when (and f (not (contains? (:counted *skill-damage*) (:recordname record))))
                          (reduce + 0.0 (for [x [(str "retaliation" t "Modifier") "retaliationTotalDamageModifier"]
                                              :let [n (num x)] :when n]
                                          n)))
