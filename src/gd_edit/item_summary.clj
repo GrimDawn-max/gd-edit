@@ -263,6 +263,10 @@
                                          (if (str/includes? k "Name")
                                            :name
                                            :level)))
+       ;; a level with no mastery named says nothing in game: d004_axe's
+       ;; upgraded copy carries augmentMasteryLevel1 alone, and printed "+1 to
+       ;; all skills in null"
+       (filter :name)
        (s/transform [s/ALL :name] (fn [record-path]
                                     (dbu/skill-name-from-record (dbu/record-by-name record-path))))))
 
@@ -748,6 +752,10 @@
    ;; SkillComboChargeSpendReduction, always signed: "+25% Chance to not
    ;; consume Onslaught Stacks" (Harbinger, d011_hands), "+7%" on d305_hands
    "skillComboChargeSpendReduction" ["%s Chance to not consume Onslaught Stacks" [:signed :percentage]]
+   ;; SkillProjectileSpeedModifier: "+42% Increase in Projectile Speed" (c005_gun2h)
+   "skillProjectileSpeedModifier" ["%s Increase in Projectile Speed" [:signed :percentage]]
+   ;; DefenseBleedingDurationModifier: "+26% Bleeding Duration Reduction" (c030_medal)
+   "defensiveBleedingDurationModifier" ["%s Bleeding Duration Reduction" [:signed :percentage]]
    ;; DefenseConvert: a pet bonus's "107% Reduced Mind Control Duration" (c026_focus)
    "defensiveConvert" ["%s Reduced Mind Control Duration" [:percentage]]
    "skillManaCost" ["%s Energy Cost"]
@@ -1149,10 +1157,13 @@
 
           (= k "offensiveSlowRunSpeedMin") nil
 
+          ;; DamageTrap, "Immobilize target" after the chance's "of": "20%
+          ;; Chance of Immobilize target for 3 Seconds" (d001_waist), "33%
+          ;; Chance of Immobilize target for 2 - 4 Seconds" (c010_gun1h)
           (= k "offensiveTrapMin")
-          (format "%s Chance to Immobilize target for %s Seconds"
-                  (percentage (lookup-and-resolve record "offensiveTrapChance"))
-                  (range-str (collect-val-range record "offensiveTrap")))
+          (str (some-> (lookup-and-resolve record "offensiveTrapChance") percentage (str " Chance of "))
+               (format "Immobilize target for %s Seconds"
+                       (range-str (collect-val-range record "offensiveTrap"))))
 
           (= k "offensiveTrapChance") nil
 
@@ -1463,7 +1474,9 @@
            ;; Radius" (f304a_ring, 50 tooltips)
            "projectileExplosionRadius" (str (yellow (one v)) " Meter Radius")
            ;; Call Forth the Inferno: "0.5 Second Interval" after its radius
-           "skillTargetInterval" (str (yellow (n->str v)) " Second Interval")
+           ;; one decimal as well: Apocalypse's 0.25 reads "0.3 Second
+           ;; Interval" (d011_necklace)
+           "skillTargetInterval" (str (yellow (one v)) " Second Interval")
            "projectileLaunchNumber" (str (yellow (n->str v)) " Projectile(s)")
            ;; Winds of Asterkarn's stacks, with the bonus each stack gives from
            ;; the game engine's skillComboChargeMultipliers (ComboChargeLevels):
@@ -1507,6 +1520,31 @@
                          "skillTargetRadius" (if *pet-modifier?* " Meter Radius" " Meter Target Area")} k)]
          (str (yellow (str (when (pos? (double v)) "+") (n->str v))) noun)))
 
+     ;; a modifier that shortens a duration says nothing of it: Blade
+     ;; Barrier's -1 on b304a_shield, the one such modifier, shows its
+     ;; recharge, conversion and recovery and no "-1 Second Duration"
+     (when (and *skill-modifier?* (= k "skillActiveDuration") (number? v) (neg? (double v)))
+       :skip)
+
+     ;; a granted skill's armour is a bonus, signed like a modifier's: Golemborn
+     ;; "+200 Armor" (d001_feet), "+120 Armor" (c201_relic); the item's own
+     ;; armour is a property and is printed elsewhere
+     (when (and (= k "defensiveProtection") (number? v) (pos? (double v)) (not *skill-modifier?*)
+                (re-find #"^Skill" (str (get record "Class"))))
+       (str (yellow (str "+" (n->str v))) " Armor"))
+
+     ;; tagBonusManaAbs and tagBonusManaPercent, whole, a half rounded up as
+     ;; the health ones are: Moment of Clarity "Restores 45 Energy"
+     ;; (d015_scepter); Trap Soul's 3.5% "Restores 4% Energy" (d004_scepter);
+     ;; tagBonusManaPercentAbs when both: "Restores 15% + 120 Energy"
+     (when (and (#{"skillManaPercent" "skillManaBonus"} k) (number? v))
+       (let [pct (num "skillManaPercent") abs (num "skillManaBonus")
+             r #(Math/round (double %))]
+         (cond (and pct abs (= k "skillManaBonus")) :skip
+               (and pct abs) (str "Restores " (yellow (str (r pct) "% + " (r abs))) " Energy")
+               pct (str "Restores " (yellow (str (r pct) "%")) " Energy")
+               :else (str "Restores " (yellow (str (r abs))) " Energy"))))
+
      ;; tagSkillRefreshTime: "-1.2 Seconds to All Currently Active Skill
      ;; Cooldowns" (Markovian's Vigilance, d021_necklace), "-1 Second ..."
      ;; (d109_relic), "-30 Seconds ..." (Replication, d006_scepter)
@@ -1546,9 +1584,23 @@
 
      ;; Elemental Seal: "33% Chance for one of the following:", then the
      ;; stats that are in the group, each without a chance of its own
+     ;; The game's four tags: "for one of the following" when the group's
+     ;; stats are exclusive (an ...XOR flag: Elemental Seal, Iskandra's
+     ;; Elemental Tear), "Chance of:" when they all apply together (Seal of the
+     ;; Serpent's pet bonus "25% Chance of:", d005_head; c012_axe2h); a
+     ;; certain group says no figure ("Chance for one of the following:",
+     ;; Iskandra's Elemental Tear at 100%, d014_focus); and a group with no
+     ;; stat in it says nothing (d011_relic's 5%). 22 records hold a group.
      (when (= k "offensiveGlobalChance")
-       (if (and (number? v) (pos? (double v)))
-         (str (yellow (str (n->str v) "%")) " Chance for one of the following:")
+       (if (and (number? v) (pos? (double v))
+                (some (fn [[f x]] (and (string? f) (str/ends-with? f "Global")
+                                       (some-> (maybe-resolve-v record x) u/maybe-int (= 1))))
+                      record))
+         (let [xor? (some (fn [[f x]] (and (string? f) (str/ends-with? f "XOR")
+                                           (some-> (maybe-resolve-v record x) u/maybe-int (= 1))))
+                          record)]
+           (str (when-not (== 100.0 (double v)) (str (yellow (str (n->str v) "%")) " "))
+                (if xor? "Chance for one of the following:" "Chance of:")))
          :skip))
 
      ;; "Total Retaliation Damage Modified by -25%" (Anguish), the retaliation
@@ -1669,7 +1721,11 @@
            (when (number? v)
              (let [mx (num (str stem "Max"))
                    spread? (and mx (> mx (double v)))
-                   c (num (str stem "Chance"))
+                   ;; one in a chance group takes the group's line, as
+                   ;; chance-prefix has it: Seal of the Serpent's "Petrify
+                   ;; target for 1 Second" under "25% Chance of:" (d005_head)
+                   c (when-not (some-> (num (str stem "Global")) pos?)
+                       (num (str stem "Chance")))
                    noun (game-noun tag fallback)
                    time (if spread?
                           (str (yellow (n->str v)) " - " (yellow (n->str mx)) " Seconds")
@@ -1844,15 +1900,17 @@
     (#{"skillLifeBonus" "skillLifePercent"} (key (first record)))
     (let [fields (select-keys record ["skillLifeBonus" "skillLifePercent"])]
       (if (= 2 (count fields))
+        ;; tagBonusLifePercentAbs prints whole numbers, a half rounded up:
+        ;; d209_waist's 4.5% reads "Restores 5% + 600 Health"
         (format "Restores %s + %s Health"
-                (percentage (lookup-and-resolve record "skillLifePercent"))
-                (number (lookup-and-resolve record "skillLifeBonus")))
+                (percentage (some-> (lookup-and-resolve record "skillLifePercent") double Math/round))
+                (number (some-> (lookup-and-resolve record "skillLifeBonus") double Math/round)))
         ;; only one of the two: say whichever it is (a `do` here kept only the
         ;; last, and a skill with just a percentage printed nothing)
         (if-let [v (lookup-and-resolve record "skillLifePercent")]
-          (format "Restores %s Health" (percentage v))
+          (format "Restores %s Health" (percentage (Math/round (double v))))
           (when-let [v (lookup-and-resolve record "skillLifeBonus")]
-            (format "Restores %s Health" v)))))))
+            (format "Restores %s Health" (Math/round (double v)))))))))
 
 (declare skill-mods-summary effect-summary indent)
 
@@ -2217,6 +2275,9 @@
     "itemSkillModifierControl"  (vec (for [i (range 1 9)
                                            k ["modifierSkillName" "modifiedSkillName"]]
                                        (str k i)))}
+   ;; a set's pet bonus, from the tier its level array says: the Reaper of
+   ;; the Fallen's "Bonus to All Pets" at three pieces (d124_head)
+   {"petBonusLevel" ["petBonusName"]}
    (into {} (for [i (range 1 9)]
               [(str "augmentSkillLevel" i) [(str "augmentSkillName" i)]]))
    (into {} (for [i (range 1 9)]
