@@ -80,7 +80,11 @@
             "relics, augments and components are typed as in game: Empowered"
             "  Relic, Cult of Dreeg Magic Augment, Rare Component"
             "binding stones and other usable items show what they summon"
-            "an item's text breaks its lines where the game does"]}
+            "an item's text breaks its lines where the game does"
+            "granted skills' damage matches the game on many more items: off-hand"
+            "  figures, pet modifiers, chance bonuses, charged attacks, retaliation"
+            "  and Total Damage Modified"
+            "transmuter modifiers are no longer listed, as in game"]}
    {:version "0.2.596"
     :items ["make-char characters can fight every Celestial boss, the Temple of"
             "  N'erf's included -- the character a build is made from now carries"
