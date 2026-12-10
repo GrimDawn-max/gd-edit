@@ -4,7 +4,6 @@
             [gd-edit.seed-search :as seed-search]
             [clojure.string :as str]
             [gd-edit.equation-eval :as eq]
-            [gd-edit.level :as level]
             [com.rpl.specter :as s]
             [gd-edit.utils :as u]
             [gd-edit.globals :as globals]
@@ -82,14 +81,59 @@
        class
        "Unknown"))
 
+(defn- attribute-group
+  "The game attribute a record field belongs to, or nil for a field that is
+  not one the requirement count includes. One attribute holds a stat's
+  Min/Max, Chance and duration parts, so they share a group."
+  [k]
+  (when (and (re-find #"^(character|defensive|offensive|retaliation|skill)" k)
+             ;; resistance caps cost nothing: DefenseAttributeDefenseCap's
+             ;; GetCostInfo is an empty function
+             (not (re-find #"MaxResist$" k))
+             ;; flags and leftovers, not attributes
+             (not (re-find #"Global|Requirement$|ReqReduction$|^skillName|^skillProjectile|^skillTarget" k)))
+    (-> k
+        (str/replace #"Chance$" "")
+        (str/replace #"Duration(Min|Max)$" "")
+        (str/replace #"(Min|Max)$" ""))))
+
+(defn requirement-attribute-count
+  "The equations' totalAttCount: how many attributes an item carries, read
+  from its base record and its prefix and suffix. The game adds fifteen counts
+  (ItemEquipment::GetTotalAttrCostCount); each attribute is counted once when
+  its value is non-zero, a stat on two of the records is one attribute, and
+  every augmented skill or mastery is one more. Conversions, resistance caps,
+  granted skills, components, augments and the ascended affix are not
+  counted. A damage-over-time bonus's Increased Duration is an attribute of
+  its own. Measured on the jewellery requirements of TestSkillDmg (389, 399,
+  363) and fifteen TestRolls rings (402 to 430), every one exact."
+  [records]
+  (let [records (remove nil? records)]
+    (+ (count (set (for [r records [k v] r
+                         :when (and (string? k) (number? v) (not (zero? v)))
+                         :let [g (attribute-group k)]
+                         :when g]
+                     g)))
+       (count (set (for [r records [k v] r
+                         :when (and (string? k) (string? v) (not (str/blank? v))
+                                    (re-find #"^augment(Skill|Mastery)Name" k))]
+                     v))))))
+
+(defn item-requirement-records
+  "The records whose attributes an item's requirement counts."
+  [item]
+  (keep #(some-> (get item %) not-empty str dbu/record-by-name)
+        [:basename :prefix-name :suffix-name]))
+
 (defn record-requirements
   "What an item demands of the character, as {\"strength\" n \"dexterity\" n
   \"intelligence\" n} -- physique, cunning and spirit in the game's words.
 
   The figures are not stored on the item. Each is an equation named for the
-  item's subtype, evaluated against the item's level, which is why an item can
-  say what it needs without any record holding the number."
-  [record]
+  item's subtype, evaluated against the item's level and, for jewellery, the
+  number of attributes it carries (`att-count`; the base record's own count
+  when not given)."
+  [record & [att-count]]
   (let [cost-record (or (dbu/record-by-name (record "itemCostName"))
                         (dbu/record-by-name "records/game/itemcostformulas.dbr"))]
     (when-let [subtype (record-class-subtype record)]
@@ -116,7 +160,7 @@
                             (Math/round
                              (eq/evaluate equation
                                           {"itemLevel" (record "itemLevel")
-                                           "totalAttCount" (level/attribute-points-total-at-level (get record "levelRequirement" 1))
+                                           "totalAttCount" (or att-count (requirement-attribute-count [record]))
                                            "itemPrefixCost" 0
                                            "itemSuffixCost" 0}))
                             (catch Throwable _ nil))]))
@@ -124,7 +168,7 @@
              (into {}))))))
 
 (defn record-cost
-  [record]
+  [record & [att-count]]
   (letfn [(cost [record cost-record]
             (when-let [subtype (record-class-subtype record)]
               (let [;; Only the three attribute requirements are ever displayed. The
@@ -133,7 +177,7 @@
                     ;; itemcostformulas_epic.dbr's shieldCostEquation wants
                     ;; damageAvgBase and shieldBlockChance -- which evaluated to nil
                     ;; and took the whole item summary down with it.
-                    requirements (record-requirements record)]
+                    requirements (record-requirements record att-count)]
 
                 [(when-let [strength-req (requirements "strength")]
                    (format "Required Physique: %s" (number strength-req)))
@@ -704,7 +748,14 @@
   [record t v dot?]
   (if-let [f (and *skill-damage* (number? v)
                   (character-stats/skill-damage-factor
-                   *skill-damage* #(lookup-and-resolve record %) t dot?))]
+                   *skill-damage*
+                   ;; a granted passive is already in the character's totals --
+                   ;; Colossal Might's +60% Physical is, and its proc reads 1993-3155
+                   ;; in game, not the 2029-3212 that counting it twice gives
+                   (if (= "Skill_Passive" (str (get record "Class")))
+                     (constantly nil)
+                     #(lookup-and-resolve record %))
+                   t dot?))]
     (double (Math/round (* (double v) f)))
     v))
 
@@ -1172,6 +1223,13 @@
                   (format " (%d - %d)" (Math/round (* lo (/ (double v) 100.0)))
                           (Math/round (* hi (/ (double v) 100.0)))))))))
 
+     ;; ---- a skill's own area: "10 Meter Radius" (Deathstalker's Aura of
+     ;; Darkness). A modifier's is an increase, "+2 Meter Target Area".
+     (when (and (= k "skillTargetRadius") (not *skill-modifier?*)
+                (re-find #"SkillBuff|Toggled|Aura" (str (get record "Class"))))
+       (when (number? v)
+         (str (yellow (n->str v)) " Meter Radius")))
+
      ;; ---- one-number stats in the game's words
      (when-let [[fmt tag fallback sign? pct?] (simple-lines k)]
        (when (number? v)
@@ -1237,7 +1295,12 @@
                                    (str (n->str total) "-" (n->str total-max))
                                    (n->str total)))]
                  (str (chance-prefix record stem)
-                      (with-ranges (str val " " noun " over " (secs d))
+                      (with-ranges (if (and (== 1 (double d))
+                                            (re-find #"SkillBuff|Toggled" (str (get record "Class"))))
+                                     ;; an aura's pulse: the game says "810
+                                     ;; Bleeding Damage per Second" (Deathstalker)
+                                     (str val " " noun " per Second")
+                                     (str val " " noun " over " (secs d)))
                         (let [r1 (scale-range (range-of k) d)
                               r2 (scale-range (range-of (str stem "Max")) d)]
                           (if (and total-max r1 r2) (pair-rng r1 r2) (rng r1)))
@@ -1297,7 +1360,10 @@
          (if (= part "Max")
            :skip
            (when (number? v)
-             (let [mx (num (str "retaliation" t "Max"))
+             (let [f (get-in *skill-damage* [:retaliation-factors t])
+                   scale #(if (and f %) (double (Math/round (* (double %) f))) %)
+                   v (scale v)
+                   mx (scale (num (str "retaliation" t "Max")))
                    spread? (and mx (> mx (double v)))
                    noun (game-noun tag fallback)
                    r1 (range-of k) r2 (range-of (str "retaliation" t "Max"))]
@@ -1443,7 +1509,37 @@
           (when-let [v (lookup-and-resolve record "skillLifeBonus")]
             (format "%s Health Restored" v)))))))
 
-(declare skill-mods-summary effect-summary)
+(declare skill-mods-summary effect-summary indent)
+
+(defn- pet-abilities
+  "The \"<Pet> Abilities:\" block the game adds under a skill that summons a
+  pet: each of the pet's skills marked isPetDisplayable, by name, with its
+  figures. Deathstalker's are the character's own bonuses applied -- its record
+  is PetPlayerScaling and the game's 4317 Physical, 974-1611 Acid and 810
+  Bleeding per second are the player's factors exactly. Pets that scale with
+  pet bonuses are left out until one is measured."
+  [skill recursion-blocks]
+  (let [pets (get skill "spawnObjects")
+        pet (some-> (if (sequential? pets) (last pets) pets) not-empty str dbu/record-by-name)]
+    (when (and pet (= "PetPlayerScaling" (str (get pet "Class"))))
+      (let [abilities (for [i (range 1 20)
+                            :let [sn (some-> (get pet (str "skillName" i)) not-empty str)
+                                  r (some-> sn dbu/record-by-name)
+                                  b (some-> r (get "buffSkillName") not-empty str dbu/record-by-name)
+                                  shown (cond (= 1 (some-> (get r "isPetDisplayable") long)) r
+                                              (= 1 (some-> (get b "isPetDisplayable") long)) b)]
+                            :when shown
+                            :let [lines (->> (binding [*skill-damage* (character-damage-bonuses)]
+                                               (doall (flatten (effect-summary shown (conj recursion-blocks :item-skill :buff-skill)))))
+                                             (remove #(str/blank? (str %))))]
+                            :when (seq lines)]
+                        [(indent (or (dbu/skill-name-from-record shown) "")) (map #(indent (indent %)) lines)])]
+        (when (seq abilities)
+          (concat [""
+                   (str (or (not-empty (str (get pet "description")))
+                            (str/replace (str (dbu/skill-name-from-record skill)) #"^Summon " ""))
+                        " Abilities:")]
+                  abilities))))))
 
 ;; defined below, and used here to group a skill's modifiers under its name
 (declare indent-all)
@@ -1718,7 +1814,8 @@
                   [""]
                   (indent-all
                        (binding [*skill-damage* (character-damage-bonuses)]
-                         (doall (effect-summary item-skill (conj recursion-blocks :item-skill)))))))))
+                         (doall (effect-summary item-skill (conj recursion-blocks :item-skill)))))
+                  (indent-all (pet-abilities item-skill recursion-blocks))))))
 
            (when-not (recursion-blocks :buff-skill)
              (when-let [buff-skill (dbu/record-by-name (record "buffSkillName"))]
@@ -1983,7 +2080,7 @@
                                 (#(when (seq %) (apply max %))))]
         (format "Required Player Level: %s" (number (u/maybe-int level-req))))
 
-      (record-cost base-record)
+      (record-cost base-record (requirement-attribute-count (item-requirement-records item)))
 
       (format "Item Level: %s" (number (base-record "itemLevel")))]
      flatten

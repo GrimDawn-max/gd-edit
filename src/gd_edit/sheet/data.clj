@@ -231,7 +231,7 @@
                :groups (vec groups)
                :requires (lines [(when-let [l (get base "levelRequirement")]
                                    (format "Required Player Level: %s" (isum/number l)))
-                                 (isum/record-cost base)])
+                                 (isum/record-cost base (isum/requirement-attribute-count (isum/item-requirement-records it)))])
                :itemLevel (some-> (get base "itemLevel") long)
                ;; kept for the max-roll colouring on the paper doll
                :stats (vec (for [[f v] (sort-by key st)

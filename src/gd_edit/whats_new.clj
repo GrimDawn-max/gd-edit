@@ -33,7 +33,9 @@
             "  --max-rolls, find-seed) are given the seed that is the best now."
             "  Items from the game are left alone; it asks first and backs up"
             "gd-edit keeps a log, gd-edit-changes.log, beside each save of the"
-            "  items it made or changed"]}
+            "  items it made or changed"
+            "a summon that scales with the player (Deathstalker) lists its"
+            "  abilities with the damage the game states for the character"]}
    {:version "0.2.596"
     :items ["make-char characters can fight every Celestial boss, the Temple of"
             "  N'erf's included -- the character a build is made from now carries"

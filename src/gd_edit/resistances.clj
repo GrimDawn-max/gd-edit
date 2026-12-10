@@ -364,7 +364,40 @@
               skill (some-> rec (get "itemSkillName") not-empty str)
               sr (some-> skill dbu/record-by-name)]
         :when (and sr (contains? granted-skill-classes (str (get sr "Class"))))]
-    sr))
+    ;; the item names the level it grants the skill at: Colossal Grasp's
+    ;; itemSkillLevelEq is "2", and its Colossal Might is +60% Physical in game,
+    ;; the level-2 value, not the 35 of level 1
+    [sr (let [eq (get rec "itemSkillLevelEq")
+              n (cond (number? eq) eq
+                      (string? eq) (or (try (Double/parseDouble (str/trim eq)) (catch Exception _ nil))
+                                       (try ((requiring-resolve 'gd-edit.equation-eval/evaluate)
+                                             eq {"itemLevel" (get rec "itemLevel")})
+                                            (catch Throwable _ nil))))]
+          (max 1 (long (or n 1))))]))
+
+(defn- item-modifiers
+  "Skill modifiers an item grants, for skills the character has running.
+
+  A Mythical item can name a player skill and a modifier for it. The modifier
+  applies while that skill is switched on, or always for a passive the
+  character has points in. Only positive values are taken, as with the
+  character's own modifiers: a negative one is what the skill does to an enemy.
+  Measured: Warborn Visor's modifier to Spectral Binding (+100% Physical) is
+  the whole of what TestSkillDmg's physical skill damage was short by."
+  [character items]
+  (let [running (set (for [s (:skills character)
+                           :when (and (pos? (long (or (:level s) 0)))
+                                      (or (:skill-active s)
+                                          (= "Skill_Passive" (str (get (dbu/record-by-name (:skill-name s)) "Class")))))]
+                       (str/lower-case (str (:skill-name s)))))]
+    (for [it items
+          :let [rec (some-> (:basename it) not-empty str dbu/record-by-name)]
+          :when rec
+          i (range 1 8)
+          :let [target (some-> (get rec (str "modifiedSkillName" i)) not-empty str str/lower-case)
+                m (some-> (get rec (str "modifierSkillName" i)) not-empty str dbu/record-by-name)]
+          :when (and target m (running target))]
+      m)))
 
 (defn- passive-devotions
   [character]
@@ -456,6 +489,23 @@
                        [r (when-not (str/includes? (str (get b "Class")) "Debuf") b)])]
     [record level]))
 
+(defn active-items
+  "The worn items the game actually applies.
+
+  The game marks a worn item it has switched off -- one whose attribute
+  requirement is not met -- with the save's `attached` flag set to false, and
+  such an item does nothing at all. TestSkillDmg's Zolhan's Battle Plate
+  (Physique 1035) is saved detached; the game's sheet shows none of its
+  Physique or damage bonuses, and its +68% Pierce Damage is exactly what
+  Nidalla's Final Strike was short of (1201 in game). The flag is read rather
+  than the requirement re-tested: the fixture characters wear items a few
+  points over their attributes (TestNight's Gloom Knight's Cuirass, 1035 at
+  1032 Physique) and the game keeps those attached and working."
+  [character]
+  (remove #(false? (:attached %)) (equipped character)))
+
+(declare sources-for)
+
 (defn stat-sources
   "Every place a character's stats come from, grouped by what kind of place it is.
 
@@ -468,8 +518,11 @@
   rebuilt per stat. Everything the `resistances` docstring records about which of
   these count, and when, is encoded in the functions this calls."
   [character]
-  (let [items (equipped character)
-        bonuses (level-bonuses items)]
+  (sources-for character (active-items character)))
+
+(defn- sources-for
+  [character items]
+  (let [bonuses (level-bonuses items)]
     {:gear (for [it items] {:values (item-stats/rolled-stats it)})
      :attachments (concat
                    (for [it items
@@ -479,7 +532,8 @@
                      {:record r})
                    (for [it items] {:values (:values (item-stats/completion-bonus it))}))
      :sets (for [[record worn] (set-bonuses items)] {:record record :level worn})
-     :item-skills (for [r (granted-skills items)] {:record r})
+     :item-skills (concat (for [[r level] (granted-skills items)] {:record r :level level})
+                          (for [m (item-modifiers character items)] {:record m :keep pos?}))
      :modifiers (for [[r level] (player-modifiers character bonuses)]
                   {:record r :level level :keep pos?})
      ;; a mastery bar grants attributes for every point put into it: 325 Physique,
@@ -519,7 +573,7 @@
   records rather than in an item's rolled stats, and because a cap is not a
   contribution -- it bounds the total rather than adding to it."
   [character]
-  (let [items (equipped character)
+  (let [items (active-items character)
         bonuses (level-bonuses items)
         by-source (into {} (for [[k srcs] (stat-sources character)]
                              [k (collect srcs fields)]))
@@ -530,7 +584,7 @@
                                    (add-caps m (some-> (not-empty (str p)) dbu/record-by-name) nil))
                                  m [(:relic-name it) (:augment-name it)]))
                        $ items)
-               (reduce (fn [m r] (add-caps m r nil)) $ (granted-skills items))
+               (reduce (fn [m [r lvl]] (add-caps m r lvl)) $ (granted-skills items))
                (reduce (fn [m s] (add-caps m (dbu/record-by-name (:skill-name s)) (:level s)))
                        $ (passive-devotions character))
                (reduce (fn [m [r lvl]] (add-caps m r lvl)) $ (active-buffs character bonuses)))]

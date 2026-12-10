@@ -1039,7 +1039,9 @@
     (for [it (concat (:equipment character) (get-in character [:weapon-sets 0 :items]))
           :when (not-empty (str (:basename it)))
           :let [rec (dbu/record-by-name (:basename it))
-                short (some->> rec item-summary/record-requirements
+                short (some->> (some-> rec (item-summary/record-requirements
+                                            (item-summary/requirement-attribute-count
+                                             (item-summary/item-requirement-records it))))
                                (keep (fn [[k v]] (when (> (long v) (have k 0)) [k (long v)])))
                                seq)]
           :when short]

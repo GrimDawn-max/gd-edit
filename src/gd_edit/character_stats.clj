@@ -253,6 +253,20 @@
                [(* lo k) (* hi k)])]
     [(reduce + 0.0 (map first ends)) (reduce + 0.0 (map second ends))]))
 
+(defn- retaliation-factors
+  "type -> what a skill's flat retaliation of that type is multiplied by: All
+  Retaliation Damage and the type's own bonus. Menhir's Will on Avenger of
+  Cairn holds 1000 Physical Retaliation and the game states 5230 for
+  TestSkillDmg."
+  [character]
+  (let [fields (vec (concat (for [t retaliation-types] (str "retaliation" t "Modifier"))
+                            ["retaliationTotalDamageModifier"]))
+        total (apply merge-with + {} (for [[_ sources] (res/stat-sources character)]
+                                       (res/collect sources fields)))
+        all (double (get total "retaliationTotalDamageModifier" 0.0))]
+    (into {} (for [t retaliation-types]
+               [t (+ 1.0 (/ (+ all (double (get total (str "retaliation" t "Modifier") 0.0))) 100.0))]))))
+
 (defn damage-bonuses
   "{:totals {field pct} :cunning c :spirit s :retaliation [lo hi]} for
   `character`: what a granted skill's damage is raised by. See the note above."
@@ -263,7 +277,8 @@
                       (res/collect sources damage-bonus-fields)))
      :cunning (double (get-in st [:exact :cunning]))
      :spirit (double (get-in st [:exact :spirit]))
-     :retaliation (retaliation-range character)}))
+     :retaliation (retaliation-range character)
+     :retaliation-factors (retaliation-factors character)}))
 
 (defn skill-damage-factor
   "What a skill's damage of type `t` (as named in its field: \"Fire\",
