@@ -100,10 +100,14 @@
                   "self" (map-indexed (fn [i it] [(str "S" i) (merge blank it)])
                                       (filter #(seq (:basename %)) (save-items)))
                   "records" (records-list seeds))
-        text (str/join "\n" (map (fn [[t it]] (line t it)) entries))]
+        text (str/join "\n" (map (fn [[t it]] (line t it)) entries))
+        offset (Long/parseLong (or (System/getenv "OFFSET") "0"))
+        limit (Long/parseLong (or (System/getenv "LIMIT") "1000000"))
+        part (take limit (drop offset entries))]
+    ;; the copy keeps the whole list, so any batch's tags can be looked up
     (spit list-copy text)
-    (spit (str game-dir "/gdstatdump.gen") text)
-    (println (count entries) "items written to" (str game-dir "/gdstatdump.gen"))))
+    (spit (str game-dir "/gdstatdump.gen") (str/join "\n" (map (fn [[t it]] (line t it)) part)))
+    (println (count part) "of" (count entries) "items, from" offset ", written to" (str game-dir "/gdstatdump.gen"))))
 
 ;; ---------------------------------------------------------------- the check
 
@@ -132,7 +136,7 @@
 
 (def presentation
   [#"^Item Level: \d+$" #"^[\d.]+ Attacks per Second$" #"^Speed: " #"^\(\d+\) Set$" #"^\d+ pieces:$"
-   #"^.+ \(\d+ pieces\)$"])
+   #"^.+ \(\d+ pieces\)$" #"^(.+) \((?:\d+% Chance .+|Granted by Item)\)$"])
 
 (defn- multiset-diff [a b]
   (let [fa (frequencies a) fb (frequencies b)
@@ -143,8 +147,8 @@
 
 (defn- check []
   (let [out-file (or (System/getenv "OUT") (throw (ex-info "Set OUT to a gdstatdump-gen file." {})))
-        specs (into {} (map parse-line (remove str/blank? (str/split-lines (slurp list-copy)))))
-        blocks (loop [ls (str/split-lines (slurp out-file)) cur nil acc []]
+        specs (into {} (map parse-line (remove str/blank? (str/split-lines (slurp (or (System/getenv "LIST") list-copy))))))
+        blocks (loop [ls (mapcat #(str/split-lines (slurp %)) (str/split out-file #",")) cur nil acc []]
                  (let [l (first ls) close #(if cur (conj acc cur) acc)]
                    (cond (nil? l) (close)
                          (str/starts-with? l "===== GEN ")
@@ -157,7 +161,8 @@
         tally (atom {:same 0 :diff 0 :failed 0 :error 0})
         by-line (atom {})]
     (doseq [{:keys [tag lines failed]} blocks
-            :let [item (specs tag)]]
+            :let [item (specs tag)]
+            :when (not (some-> (System/getenv "SKIP") re-pattern (re-find tag)))]
       (cond
         failed (swap! tally update :failed inc)
         :else

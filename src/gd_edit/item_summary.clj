@@ -50,8 +50,9 @@
       (let [sub (str/lower-case (subs class (inc (str/last-index-of class "_"))))]
         ;; a two-handed axe, mace or sword is costed as "melee2h": the cost
         ;; records have melee2hStrengthEquation and no axe2h/mace2h/sword2h one,
-        ;; and the game asks 372 and 592 Physique of TestRolls2's two-handers
-        (if (re-find #"^(axe|mace|sword)2h$" sub) "melee2h" sub)))))
+        ;; and the game asks 372 and 592 Physique of TestRolls2's two-handers;
+        ;; a two-handed spear too (Glaive of the Black Blood: 627 Physique)
+        (if (re-find #"^(axe|mace|sword|spear)2h$" sub) "melee2h" sub)))))
 
 (defn record-class-display-name
   [class]
@@ -95,7 +96,10 @@
              ;; GetCostInfo is an empty function
              (not (re-find #"MaxResist$" k))
              ;; flags and leftovers, not attributes
-             (not (re-find #"Global|Requirement$|ReqReduction$|^skillName|^skillProjectile|^skillTarget" k)))
+             (not (re-find #"Global|Requirement$|ReqReduction$|^skillName|^skillProjectile|^skillTarget" k))
+             ;; cooldown and energy cost reduction cost nothing either: 72
+             ;; and 3 game-built items need one fewer for each
+             (not (#{"skillCooldownReduction" "skillManaCostReduction"} k)))
     (-> k
         (str/replace #"Chance$" "")
         (str/replace #"Duration(Min|Max)$" "")
@@ -110,17 +114,27 @@
   granted skills, components, augments and the ascended affix are not
   counted. A damage-over-time bonus's Increased Duration is an attribute of
   its own. Measured on the jewellery requirements of TestSkillDmg (389, 399,
-  363) and fifteen TestRolls rings (402 to 430), every one exact."
+  363) and fifteen TestRolls rings (402 to 430), every one exact.
+
+  Then fitted to the 1,119 requirements of 21,662 items the game built to
+  order, every one exact: Total Speed is three attributes (attack, cast and
+  run), \"+N to all skills\" is one, an augmented skill or mastery counts only
+  with a level (c026_necklace's second skill has none), and cooldown and
+  energy cost reduction are none."
   [records]
-  (let [records (remove nil? records)]
-    (+ (count (set (for [r records [k v] r
-                         :when (and (string? k) (number? v) (not (zero? v)))
-                         :let [g (attribute-group k)]
-                         :when g]
-                     g)))
+  (let [records (remove nil? records)
+        groups (set (for [r records [k v] r
+                          :when (and (string? k) (number? v) (not (zero? v)))
+                          :let [g (attribute-group k)]
+                          :when g]
+                      g))]
+    (+ (count groups)
+       (if (groups "characterTotalSpeedModifier") 2 0)
+       (if (some #(some-> (get % "augmentAllLevel") double pos?) records) 1 0)
        (count (set (for [r records [k v] r
-                         :when (and (string? k) (string? v) (not (str/blank? v))
-                                    (re-find #"^augment(Skill|Mastery)Name" k))]
+                         :when (and (string? k) (string? v) (not (str/blank? v)))
+                         :let [[_ kind i] (re-find #"^augment(Skill|Mastery)Name(\d+)$" k)]
+                         :when (and kind (some-> (get r (str "augment" kind "Level" i)) double pos?))]
                      v))))))
 
 (defn item-requirement-records
@@ -161,14 +175,22 @@
                     ;; An equation we cannot evaluate costs one requirement
                     ;; line, not the whole summary.
                     [name (try
+                            ;; the game works in single precision: a caster
+                            ;; off-hand's 678.4995 is 679 Spirit to it (200
+                            ;; game-built foci) and a two-hander's 227.4995 is 227
                             (Math/round
-                             (eq/evaluate equation
-                                          {"itemLevel" (record "itemLevel")
-                                           "totalAttCount" (or att-count (requirement-attribute-count [record]))
-                                           "itemPrefixCost" 0
-                                           "itemSuffixCost" 0}))
+                             (+ 0.0
+                                (double
+                                 (eq/evaluate-float equation
+                                              ;; no level is level 0 to the game: an enemy's
+                                              ;; feet (gear_witchgod_boss01_feet) ask 13 Physique
+                                              {"itemLevel" (or (record "itemLevel") 0)
+                                               "totalAttCount" (or att-count (requirement-attribute-count [record]))
+                                               "itemPrefixCost" 0
+                                               "itemSuffixCost" 0}))))
                             (catch Throwable _ nil))]))
-             (remove #(nil? (second %)))
+             ;; and none at or below zero: b000_ring, of no level, asks nothing
+             (remove #(or (nil? (second %)) (<= (second %) 0)))
              (into {}))))))
 
 (defn record-cost
@@ -611,7 +633,13 @@
 (def effect-string-map
   {"augmentAllLevel" ["%s to all Skills" [:signed]]
    "characterAttackSpeedModifier" ["%s Attack Speed" [:signed :percentage]]
-   "characterConstitutionModifier" ["%s Constitution" [:percentage]]
+   "characterConstitutionModifier" ["%s Constitution" [:signed :percentage]]
+   ;; "-12% Shield Recovery Time" (c027_shield, the Rimethorn Ash augment)
+   "characterDefensiveBlockRecoveryReduction" ["-%s Shield Recovery Time" [:percentage]]
+   ;; Stoneward's on-hit activation: "10% Chance of Activating"
+   "onHitActivationChance" ["%s Chance of Activating" [:percentage]]
+   ;; Homebrewed Potion: "Restores 25% Energy" after its health
+   "skillManaPercent" ["Restores %s Energy" [:percentage]]
    "characterDefensiveAbility" ["%s Defense Ability" [:signed]]
    "characterDefensiveAbilityModifier" ["%s Defensive Ability" [:signed :percentage]]
    "characterDeflectProjectile" ["%s Chance to Avoid Projectiles" [:percentage]]
@@ -669,11 +697,16 @@
    "offensiveStunMin" ["Stun target for %s Second"]
    "offensiveTotalDamageModifier" ["%s to All Damage" [:signed :percentage]]
    "petBurstSpawn" ["%s Summon" [:signed]]
+   "petBurstSpawn-plural" ["%s Summons" [:signed]]
    "petLimit" ["%s Summon Limit"]
-   "piercingProjectile" [(str "%s Chance to passthrough Enemies " (red "(Hidden)")) [:percentage]]
+   "piercingProjectile" [(str "%s Chance to pass through Enemies " (red "(Hidden)")) [:percentage]]
    "projectileExplosionRadius" ["%s Meter Radius"]
    "projectileLaunchNumber" ["%s Projectile(s)" [:signed]]
-   "projectilePiercingChance" ["%s Chance to passthrough Enemies" [:percentage]]
+   "projectilePiercingChance" ["%s Chance to pass through Enemies" [:percentage]]
+   ;; a modifier's names for the same two: Burst in Ground "+1.5 Meter Radius",
+   ;; "+100% Chance to pass through Enemies"
+   "explosionRadius" ["%s Meter Radius" [:signed]]
+   "projectilePiercing" ["%s Chance to pass through Enemies" [:signed :percentage]]
 
    "retaliationTotalDamageModifier" ["%s to All Retaliation Damage" [:signed :percentage]]
    "skillActiveDuration" ["%s Second Duration"]
@@ -687,7 +720,7 @@
    "skillManaCost" ["%s Energy Cost"]
    "skillManaCostReduction" ["%s Skill Energy Cost" [:signed :percentage :negative]]
    "skillTargetRadius" ["%s Meter Target Area" [:signed]]
-   "spawnObjectsTimeToLive" ["Lives for %s seconds"]
+   "spawnObjectsTimeToLive" ["Lives for %s Seconds"]
    "waveDistance" ["%s Meter Range"]
    "weaponDamagePct" ["%s Weapon Damage" [:percentage]]
    })
@@ -728,6 +761,12 @@
   granted skill's pet bonus is a different record and does not roll from this
   item's seed."
   nil)
+
+(def ^:dynamic *pet-ability?*
+  "True while a pet's own ability is being described under \"<Pet> Abilities:\".
+  Its weapon damage is the pet's: \"35% Pet Basic Attack Damage\" (Blighted
+  Rift Scourge's Acid Spit)."
+  false)
 
 (def ^:dynamic *skill-modifier?*
   "True while a skill modifier is being summarized.
@@ -807,6 +846,8 @@
   seed, so it must not borrow these ranges."
   nil)
 
+(declare chance-prefix)
+
 (defn effect-kv->string-
   [record [k v :as kv]]
 
@@ -817,14 +858,28 @@
       ;; Many effects only depends on a single own `kv` pair.
       ;; If a `k` can be located in the effect-string-map, we can easily turn this
       ;; `kv` pair into a string
-      (if-let [msg (effect-string-map k)]
-        (format (first msg) (apply val-or-range->string v
+      (if-let [msg (cond (and *pet-ability?* (= k "weaponDamagePct"))
+                         ["%s Pet Basic Attack Damage" [:percentage]]
+                         ;; "+1 Summon", "+2 Summons"
+                         (and (= k "petBurstSpawn") (number? v) (> (double v) 1.0))
+                         (effect-string-map "petBurstSpawn-plural")
+                         :else (effect-string-map k))]
+        ;; a stat given only some of the time: "20% Chance of +100% Skill
+        ;; Cooldown Reduction" (Rip and Tear), "10% Chance of +200% to All Damage"
+        (str
+         ;; armour has no chance to it: b005_waist's 10% is not said
+         (when-not (= k "defensiveProtection") (chance-prefix record k))
+         (format (first msg) (apply val-or-range->string v
                                    (cond-> (second msg)
                                      ;; a modifier adds to someone else's skill, and the
                                      ;; game signs it: "+1 Summon Limit" (Mortar Trap),
                                      ;; "+120 Second Duration" (Pneumatic Burst)
-                                     (and *skill-modifier?* (#{"skillCooldownTime" "skillActiveDuration" "petLimit"} k))
-                                     (conj :signed))))
+                                     ;; "+2 Meter Range", "Lives for +10 Seconds", "+75% Chance to
+                                     ;; pass through Enemies" -- 21,662 game-built tooltips
+                                     (and *skill-modifier?* (#{"skillCooldownTime" "skillActiveDuration" "petLimit"
+                                                               "waveDistance" "spawnObjectsTimeToLive"
+                                                               "projectilePiercingChance" "defensiveProtection"} k))
+                                     (conj :signed)))))
 
         ;; Some effects require more than 1 `kv` pair to specify
         ;; We can handle this with a bit of custom code
@@ -948,11 +1003,12 @@
 
 
           (= k "sparkChance")
-          (if (== v 100)
+          (if (and (== v 100) (not *skill-modifier?*))
             (format "Affects up to %s targets"
                     (lookup-and-resolve record "sparkMaxNumber"))
             (format "%s Chance of affecting up to %s targets"
-                    (percentage v)
+                    ;; a modifier's is a change: "+15% Chance of affecting up to 3 targets"
+                    (if *skill-modifier?* (signed-percentage (u/maybe-int v)) (percentage v))
                     (lookup-and-resolve record "sparkMaxNumber")))
           (= k "sparkMaxNumber") nil
 
@@ -1318,23 +1374,43 @@
                 ;; struck at a spot: Lightning Bolt (Skill_AttackRadiusLightning) and
                 ;; Blazing Eruption (Skill_AttackWeaponRadius) say "Target Area"; a
                 ;; buff that strikes around the bearer does not -- Call Forth the
-                ;; Inferno (Skill_BuffAttackRadiusLightning) reads "8 Meter Radius"
-                (if (re-find #"^Skill_Attack.*(Lightning|WeaponRadius)" (str (get record "Class")))
+                ;; Inferno (Skill_BuffAttackRadiusLightning) reads "8 Meter Radius".
+                ;; The classes are read off the granted skills of 21,662
+                ;; game-built items: these always say Target Area, every other
+                ;; class (Skill_AttackRadius 398, SkillBuff_Passive 103, ...) Radius
+                (if (#{"Skill_AttackRadiusLightning" "Skill_AttackWeaponRadius" "Skill_AttackProjectileDrop"
+                       "Skill_AttackPathCharge" "Skill_AttackRadiusSpin" "Skill_BuffAttackRadiusDrop"
+                       "Skill_OnHitAttackRadius" "Skill_WPAttack_Radius" "SkillBuff_Contageous"}
+                     (str (get record "Class")))
                   " Meter Target Area" " Meter Radius"))
            ;; Call Forth the Inferno: "0.5 Second Interval" after its radius
            "skillTargetInterval" (str (yellow (n->str v)) " Second Interval")
            "projectileLaunchNumber" (str (yellow (n->str v)) " Projectile(s)")
+           ;; Winds of Asterkarn's stacks
+           "skillComboChargeLevel" (str (yellow (n->str v)) " Onslaught Stacks")
            "skillChanceWeight" (str (yellow (str (n->str v) "%")) " Chance to be Used")
            "skillTargetAngle" (str (yellow (n->str v)) " Degree Attack Arc")
-           ;; a summon's own limit is not stated (Deathstalker, Revenant of
-           ;; Og'Napesh); a modifier's "+1 Summon Limit" is
-           "petLimit" :skip
+           ;; a summon's own limit is stated only above one: "3 Summon Limit"
+           ;; (Blighted Rift Scourge), nothing for Deathstalker or Revenant of
+           ;; Og'Napesh; a modifier's "+1 Summon Limit" always is
+           "petLimit" (if (> (double v) 1.0) (str (yellow (n->str v)) " Summon Limit") :skip)
+           ;; "Summons 3": how many one cast brings
+           ;; and only above one, as the limit
+           "petBurstSpawn" (if (> (double v) 1.0) (str "Summons " (yellow (n->str v))) :skip)
            ;; one target is every skill's default, and the game says nothing
            ;; nor for a buff's strikes (Call Forth the Inferno's 5 is not shown)
            "skillTargetNumber" (if (and (> (double v) 1.0)
                                         (not (re-find #"^Skill_Buff" (str (get record "Class")))))
                                  (str (yellow (n->str v)) " Target Maximum") :skip)
            nil)))
+
+     ;; the same fields on a modifier are changes, signed: Necrotic Edge "+90
+     ;; Degree Attack Arc", "+3 Target Maximum"; "+3 Onslaught Stacks"
+     (when (and *skill-modifier?* (number? v) (not (zero? (double v))))
+       (when-let [noun ({"skillTargetNumber" " Target Maximum"
+                         "skillTargetAngle" " Degree Attack Arc"
+                         "skillComboChargeLevel" " Onslaught Stacks"} k)]
+         (str (yellow (str (when (pos? (double v)) "+") (n->str v))) noun)))
 
      ;; Elemental Seal: "33% Chance for one of the following:", then the
      ;; stats that are in the group, each without a chance of its own
@@ -1423,10 +1499,13 @@
                                    (str (n->str total) "-" (n->str total-max))
                                    (n->str total)))]
                  (str (chance-prefix record stem)
-                      (with-ranges (if (and (== 1 (double d))
-                                            (re-find #"SkillBuff|Toggled" (str (get record "Class"))))
-                                     ;; an aura's pulse: the game says "810
-                                     ;; Bleeding Damage per Second" (Deathstalker)
+                      (with-ranges (if (== 1 (double d))
+                                     ;; the game never says "over 1 Second": an
+                                     ;; aura's pulse reads "810 Bleeding Damage
+                                     ;; per Second" (Deathstalker), and so does
+                                     ;; a modifier's (Bloody Pox, 891) and an
+                                     ;; item's -- 573 such lines in 21,662
+                                     ;; game-built tooltips, none "over 1"
                                      (str val " " noun " per Second")
                                      (str val " " noun " over " (secs d)))
                         (let [r1 (scale-range (range-of k) d)
@@ -1633,15 +1712,15 @@
     (#{"skillLifeBonus" "skillLifePercent"} (key (first record)))
     (let [fields (select-keys record ["skillLifeBonus" "skillLifePercent"])]
       (if (= 2 (count fields))
-        (format "%s + %s Health Restored"
+        (format "Restores %s + %s Health"
                 (percentage (lookup-and-resolve record "skillLifePercent"))
                 (number (lookup-and-resolve record "skillLifeBonus")))
         ;; only one of the two: say whichever it is (a `do` here kept only the
         ;; last, and a skill with just a percentage printed nothing)
         (if-let [v (lookup-and-resolve record "skillLifePercent")]
-          (format "%s Health Restored" (percentage v))
+          (format "Restores %s Health" (percentage v))
           (when-let [v (lookup-and-resolve record "skillLifeBonus")]
-            (format "%s Health Restored" v)))))))
+            (format "Restores %s Health" v)))))))
 
 (declare skill-mods-summary effect-summary indent)
 
@@ -1713,7 +1792,8 @@
                                   shown (cond (= 1 (some-> (get r "isPetDisplayable") long)) r
                                               (= 1 (some-> (get b "isPetDisplayable") long)) b)]
                             :when shown
-                            :let [lines (->> (binding [*skill-damage* (if player? (character-damage-bonuses) pb)]
+                            :let [lines (->> (binding [*skill-damage* (if player? (character-damage-bonuses) pb)
+                                                       *pet-ability?* (not player?)]
                                                (doall (flatten (effect-summary (at shown (skill-level i))
                                                                                (conj recursion-blocks :item-skill :buff-skill)))))
                                              (remove #(str/blank? (str %))))
@@ -2095,6 +2175,17 @@
                   (and (= "Skill_AttackProjectileAreaEffect" (str (record "Class")))
                        (not (record "projectileLaunchNumber")))
                   (assoc "projectileLaunchNumber" (or (record "skillProjectileNumber") 1)))
+         ;; the other counts, read off the granted skills of 21,662 game-built
+         ;; items: a dropped projectile's always (Sky Fragment "1
+         ;; Projectile(s)", 89 skills), skillProjectileNumber only above one
+         ;; (two orbiting projectiles say 2; 136 single projectiles nothing)
+         record (let [n (fn [k] (let [v (record k)] (if (vector? v) v (some-> v double))))]
+                  (cond
+                    (record "projectileLaunchNumber") record
+                    (record "numProjectiles") (assoc record "projectileLaunchNumber" (record "numProjectiles"))
+                    (some-> (n "skillProjectileNumber") (#(and (number? %) (> % 1.0))))
+                    (assoc record "projectileLaunchNumber" (record "skillProjectileNumber"))
+                    :else record))
          sub-records (split-subrecords record)
          record (sub-records :main)
          sub-records (-> sub-records
@@ -2416,8 +2507,15 @@
         ;; Show what the item actually rolled rather than its unrolled base
         ;; values. Falls back to the plain record when the stat engine is
         ;; unavailable, so the summary always renders.
-        shown (-> (dbu/record-by-name (:basename item))
-                  (item-stats/display-record item))
+        ;; an augment or a component on its own does not roll: the game
+        ;; states its record's values at any seed (Voidbeast Powder +18 OA,
+        ;; +25% Chaos, +25% Vitality). Fitted to gear, an augment does roll from
+        ;; its augment seed -- the character sheet counts that, not this.
+        ;; (ItemRelic is a component; a relic is ItemArtifact and rolls.)
+        unrolled? (#{"ItemEnchantment" "ItemRelic"}
+                   (str (some-> (dbu/record-by-name (:basename item)) (get "Class"))))
+        shown (cond-> (dbu/record-by-name (:basename item))
+                (not unrolled?) (item-stats/display-record item))
         base-record (dissoc shown :procs :conversion-ranges)
         subtype (record-class-subtype base-record)
         item-skill-level (calc-item-skill-level base-record)]
@@ -2428,11 +2526,13 @@
    ;; measured across the affixes as well as the base: a field several of them
    ;; contribute to rolls as one number, and the base's own range is narrower
    ;; than the value that sits beside it
-   (binding [*stat-ranges* (merge (seed-search/item-stat-ranges item)
-                                  (item-stats/modifier-ranges item)
-                                  (item-stats/stated-ranges item)
-                                  (:conversion-ranges shown))
-             *pet-bonus* (item-stats/pet-bonus (dbu/record-by-name (:basename item)) item)]
+   (binding [*stat-ranges* (when-not unrolled?
+                             (merge (seed-search/item-stat-ranges item)
+                                    (item-stats/modifier-ranges item)
+                                    (item-stats/stated-ranges item)
+                                    (:conversion-ranges shown)))
+             *pet-bonus* (when-not unrolled?
+                           (item-stats/pet-bonus (dbu/record-by-name (:basename item)) item))]
     ;; Realized inside the binding: the summary is a lazy sequence, and a
     ;; dynamic binding is long gone by the time something else consumes it.
     (doall
@@ -2524,8 +2624,11 @@
         ;; an elixir, oil or tincture says what drinking it does: the skill it
         ;; casts, "900 Second Duration" first, as the game lists it
         (when (str/starts-with? (str (base-record "Class")) "OneShot")
+          ;; its damage raised by the character, as a granted skill's
+          ;; (Malmouth tincture: 400 Fire Damage reads 8007 on TestRolls2)
           (when-let [sk (some-> (base-record "skillName") not-empty dbu/record-by-name)]
-            (effect-summary sk #{:item-skill})))
+            (binding [*skill-damage* (character-damage-bonuses)]
+              (doall (effect-summary sk #{:item-skill})))))
 
         (when-let [prefix (dbu/record-by-name (:prefix-name item))]
           (effect-summary (affix-with-skill-level prefix base-record item-skill-level)

@@ -85,9 +85,14 @@
 (defn item-base-record-get-base-name
   [base-record]
 
-  (or (get base-record "itemNameTag")
-      (when-let [description (get base-record "description")]
-            (str/replace description "^k" ""))))
+  (let [n (or (get base-record "itemNameTag")
+               (when-let [description (get base-record "description")]
+                 (str/replace description "^k" "")))]
+    ;; a tag the text files lack is left as the bare tag by the database load;
+    ;; the game names such an item "Tag not found: tagWeaponMelee2hC000"
+    (if (and (string? n) (re-matches #"tag[A-Za-z0-9_]+" n))
+      (str "Tag not found: " n)
+      n)))
 
 (defn record-has-display-name?
   [record]

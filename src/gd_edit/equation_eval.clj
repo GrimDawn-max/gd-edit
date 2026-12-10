@@ -27,3 +27,24 @@
           :integer edn/read-string
           :float clojure.edn/read-string
           :expr identity}))))
+
+(defn evaluate-float
+  "As evaluate, in single precision at every step, as the game works its
+  equations: an item requirement of 678.4995 in double precision is 679 to the
+  game (a caster off-hand) and one of 227.4996 is 227 (a two-hander); rounding
+  each step to a float reproduces both."
+  [equation-string variables]
+  (let [f #(float (double %))
+        op (fn [g] (fn [a b] (f (g (f a) (f b)))))]
+    (->> (parser equation-string)
+         (insta/transform
+          {:add (op +)
+           :sub (op -)
+           :mul (op *)
+           :div (op /)
+           :exp (op #(Math/pow %1 %2))
+           :identifier #(some-> (variables %1) f)
+           :integer edn/read-string
+           :float edn/read-string
+           :expr identity}))))
+
