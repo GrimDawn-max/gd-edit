@@ -76,7 +76,11 @@
             "  Basic Attack Damage, Chance of Activating worded as in game"
             "a stat given only some of the time says its chance first:"
             "  20% Chance of +100% Skill Cooldown Reduction"
-            "an item whose name the game lacks is named as the game names it"]}
+            "an item whose name the game lacks is named as the game names it"
+            "relics, augments and components are typed as in game: Empowered"
+            "  Relic, Cult of Dreeg Magic Augment, Rare Component"
+            "binding stones and other usable items show what they summon"
+            "an item's text breaks its lines where the game does"]}
    {:version "0.2.596"
     :items ["make-char characters can fight every Celestial boss, the Temple of"
             "  N'erf's included -- the character a build is made from now carries"

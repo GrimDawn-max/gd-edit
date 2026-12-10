@@ -160,14 +160,33 @@
                          :else (recur (rest ls) cur acc))))
         tally (atom {:same 0 :diff 0 :failed 0 :error 0})
         by-line (atom {})]
+    ;; gd-edit's side of every item, worked out on all cores: a future
+    ;; carries the dynamic bindings over, and the caches are atoms
+    (def ^:private mine-of
+      (let [todo (remove #(or (:failed %) (some-> (System/getenv "SKIP") re-pattern (re-find (:tag %)))) blocks)
+            n (.availableProcessors (Runtime/getRuntime))
+            parts (partition-all (max 1 (quot (count todo) (* 4 n))) todo)]
+        (into {} (apply concat (pmap (fn [part]
+                                       (doall (for [{:keys [tag]} part]
+                                                [tag (try (doall (mine-lines (specs tag)))
+                                                          (catch Throwable e [(str "ERROR " (.getMessage e))]))])))
+                                     parts)))))
     (doseq [{:keys [tag lines failed]} blocks
             :let [item (specs tag)]
             :when (not (some-> (System/getenv "SKIP") re-pattern (re-find tag)))]
       (cond
         failed (swap! tally update :failed inc)
         :else
-        (let [game (remove str/blank? (map norm lines))
-              mine (try (mine-lines item) (catch Throwable e [(str "ERROR " (.getMessage e))]))]
+        (let [;; a relic built with no completion bonus gets one the game picks
+              ;; itself; a relic in a save always names its own, so with none
+              ;; named the game's is set aside
+              lines (if (str/blank? (:relic-bonus item))
+                      (let [[a b] (split-with #(not= "Completion Bonus" (norm %)) lines)]
+                        (concat a (drop-while #(not (re-find #"^Required " (norm %))) b)))
+                      lines)
+              ;; a text's ^n is a new line in game, which the dump keeps in one
+              game (remove str/blank? (map norm (mapcat #(str/split % #"\^n") lines)))
+              mine (get mine-of tag)]
           (if (some #(str/starts-with? % "ERROR ") mine)
             (do (swap! tally update :error inc) (println " ERROR" tag (first mine)))
             (let [[g m] (multiset-diff game mine)

@@ -54,6 +54,15 @@
         ;; a two-handed spear too (Glaive of the Black Blood: 627 Physique)
         (if (re-find #"^(axe|mace|sword|spear)2h$" sub) "melee2h" sub)))))
 
+(def ^:private augment-factions
+  "An augment's factionSource, as the game names the faction in its type line:
+  \"Cult of Dreeg Magic Augment\"."
+  {"Survivors" "Devil's Crossing" "User0" "Rovers" "User2" "Homestead"
+   "User4" "The Outcast" "User5" "Order of Death's Vigil" "User7" "The Black Legion"
+   "User8" "Kymon's Chosen" "User9" "Coven of Ugdenbog" "User10" "Barrowholm"
+   "User11" "Malmouth Resistance" "User13" "Cult of Bysmiel" "User14" "Cult of Dreeg"
+   "User15" "Cult of Solael" "User17" "Kurn"})
+
 (defn record-class-display-name
   [class]
 
@@ -2553,8 +2562,12 @@
                 (not-empty (str (:transmute-name item))))
         (str (or (get (dbu/localization-table) "tagSoulbound") "Soulbound")))
 
+      ;; the text's markup is the game's: ^n a new line, ^w and the like a
+      ;; colour -- an augment's "(Applied to Medals)" on a line of its own
       (when-let [item-text (base-record "itemText")]
-        (u/wrap-line 80 item-text))
+        (for [part (str/split (str/replace (str item-text) #"\^[A-Za-mo-z]" "") #"\^n")
+              :when (not (str/blank? part))]
+          (u/wrap-line 80 (str/trim part))))
 
       ;; Item classification, in the order the game reads it out: "Augmented
       ;; Ascended Awakened Shield". An ascended item shows "Ascended" in place
@@ -2590,8 +2603,21 @@
             classifications (concat (when augmented? ["Augmented"])
                                     (when ascended? ["Ascended"])
                                     [rarity armor]
-                                    [(record-class-display-name (base-record "Class"))])]
-        (str/join " " (remove nil? classifications)))
+                                    [(record-class-display-name (base-record "Class"))])
+            cls (str (base-record "Class"))
+            q (base-record "itemClassification")]
+        ;; what the rest are called, read off 21,662 game-built tooltips: a
+        ;; relic by its tier, an augment by its faction, a component by its
+        ;; rarity; a consumable, illusion, writ, blueprint or usable item
+        ;; has no such line
+        (case cls
+          "ItemArtifact" (str ({"Rare" "Empowered " "Epic" "Transcendent " "Legendary" "Mythical "} q) "Relic")
+          "ItemEnchantment" (str/join " " (remove nil? [(augment-factions (base-record "factionSource"))
+                                                        (get {"Magical" "Magic"} q q) "Augment"]))
+          "ItemRelic" (str ({"Magical" "Magic " "Rare" "Rare "} q) "Component")
+          ("ItemArtifactFormula" "ItemFactionBooster" "ItemTransmuter" "ItemUsableSkill"
+           "OneShot_PotionHealth" "OneShot_PotionMana" "OneShot_Scroll" "OneShot_EndlessDungeon") nil
+          (str/join " " (remove nil? classifications))))
 
       ;; a weapon's own damage, which the game states bare; on anything else
       ;; -- a relic -- the same line rolls and is bracketed
@@ -2623,12 +2649,20 @@
         ;; not roll -- a granted skill, a skill modifier, a race it hunts.
         ;; an elixir, oil or tincture says what drinking it does: the skill it
         ;; casts, "900 Second Duration" first, as the game lists it
-        (when (str/starts-with? (str (base-record "Class")) "OneShot")
+        ;; (a Shattered Realm essence says nothing but its name, as in game)
+        ;; A usable item -- a binding stone, a summoning crate -- says the
+        ;; same of its skill: Hassia Flameblood's attributes and abilities
+        (when (or (and (str/starts-with? (str (base-record "Class")) "OneShot")
+                       (not= "OneShot_EndlessDungeon" (str (base-record "Class"))))
+                  (= "ItemUsableSkill" (str (base-record "Class"))))
           ;; its damage raised by the character, as a granted skill's
           ;; (Malmouth tincture: 400 Fire Damage reads 8007 on TestRolls2)
           (when-let [sk (some-> (base-record "skillName") not-empty dbu/record-by-name)]
-            (binding [*skill-damage* (character-damage-bonuses)]
-              (doall (effect-summary sk #{:item-skill})))))
+            (concat
+             (binding [*skill-damage* (character-damage-bonuses)]
+               (doall (effect-summary sk #{:item-skill})))
+             ;; and what it summons: "43331 Health", "70% Pet Basic Attack Damage"
+             (pet-abilities sk #{:item-skill}))))
 
         (when-let [prefix (dbu/record-by-name (:prefix-name item))]
           (effect-summary (affix-with-skill-level prefix base-record item-skill-level)
