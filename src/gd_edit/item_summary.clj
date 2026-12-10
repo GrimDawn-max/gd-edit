@@ -2086,19 +2086,13 @@
                     :else k)]
     (if-let [r (and (string? s) (get *stat-ranges* range-key))]
       (let [[lo hi] r
-            ;; A reduction is printed with its sign -- "-11% Skill Energy Cost"
-            ;; -- while its range is recorded as a magnitude. Printed as it
-            ;; stands that reads [9-11] beside -11, which is the one stat on the
-            ;; page whose bracket does not mean what every other one means. So
-            ;; the range takes the sign too, and turns around: 9 to 11 off the
-            ;; cost is -11 to -9.
+            ;; A reduction's range is printed as the game prints it, a
+            ;; magnitude beside the signed figure: "-8% Skill Energy Cost
+            ;; [8-12]", "-10% Physique Requirement for Armor [10-10]" (35 such
+            ;; lines on 12 characters' worn items). Only a figure whose own
+            ;; range is negative is signed in it: "-33% Light Radius [-33--33]".
             bare (str/replace (str s) #"\u001b\[[0-9;]*m" "")
-            negated? (re-find #"^\s*-\d" bare)
-            [lo hi] (if (and negated? (pos? (double lo)) (pos? (double hi)))
-                      [(- hi) (- lo)]
-                      [lo hi])
-            ;; "[-11--9]" cannot be read; a word can be
-            sep (if (or (neg? (double lo)) (neg? (double hi))) " to " "-")
+            sep "-"
             ;; A flat damage line states a spread -- "93-119 Cold Damage" --
             ;; where both ends rolled, from ranges of their own. One bracket
             ;; beside it describes the first number only, and next to a pair
