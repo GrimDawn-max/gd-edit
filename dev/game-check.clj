@@ -96,6 +96,10 @@
   (println (format "  %-4s %-28s game %-18s gd-edit %s" (if ok? "ok" "DIFF") label (str game) (str mine))))
 
 (println "gd-edit against the game:" character-name)
+(when-let [l (some #(when (str/starts-with? % "character sheet opened") %) dump-lines)]
+  (when (re-find #"NO" l)
+    (println "WARNING: the sheet was not opened before this dump, so the game had not finished")
+    (println "         Offensive/Defensive Ability, Armor and DPS. Load, press C once, then dump.")))
 (println "dump:" dump-file)
 (println)
 

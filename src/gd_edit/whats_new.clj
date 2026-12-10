@@ -39,7 +39,8 @@
             "a summon that scales with pet bonuses (Revenant of Og'Napesh)"
             "  shows its Health and Energy and its abilities' damage"
             "a granted skill's \"500% Main Hand Damage\" shows the figures the"
-            "  game states for the character (and Off-Hand Damage on wave skills)"]}
+            "  game states for the character (and Off-Hand Damage on wave skills)"
+            "the Armor Rating is rounded as the game rounds it (2088, not 2087)"]}
    {:version "0.2.596"
     :items ["make-char characters can fight every Celestial boss, the Temple of"
             "  N'erf's included -- the character a build is made from now carries"

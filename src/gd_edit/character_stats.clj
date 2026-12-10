@@ -197,8 +197,9 @@
      :offensive-ability (shown offensive)
      :defensive-ability (shown defensive)
      ;; the sheet rounds each slot for display but weights the exact values
-     :armour (shown (reduce + 0.0 (for [[_ [label chance]] armour-slots]
-                                    (* (/ chance 100.0) (get exact label)))))
+     ;; the rating is rounded, not truncated: TestRolls2's 2087.9 shows as 2088
+     :armour (Math/round (reduce + 0.0 (for [[_ [label chance]] armour-slots]
+                                         (* (/ chance 100.0) (get exact label)))))
      :armour-by-slot (into {} (for [[_ [label _]] armour-slots]
                                 [label (Math/round (double (get exact label)))]))}))
 
