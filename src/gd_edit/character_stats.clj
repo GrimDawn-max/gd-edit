@@ -299,7 +299,19 @@
                            (elemental t) (conj "offensiveElementalModifier"))
                          (/ (:spirit bonuses) 215.0)]))]
     (when fields
-      (let [fields (conj fields "offensiveTotalDamageModifier")
+      (let [fields (cond-> (conj fields "offensiveTotalDamageModifier")
+                     ;; Elemental is stated as its lightning third -- see below
+                     (and (= t "Elemental") (not dot?)) (conj "offensiveLightningModifier"))
             from (fn [get-f] (reduce + 0.0 (for [f fields :let [v (get-f f)] :when (number? v)] (double v))))
-            pct (+ (from #(get (:totals bonuses) %)) (from own))]
-        (+ 1.0 (/ pct 100.0) attr)))))
+            pct (+ (from #(get (:totals bonuses) %)) (from own))
+            factor (+ 1.0 (/ pct 100.0) attr)]
+        ;; The game states Elemental damage as a third of the scaled value --
+        ;; one of the three parts it splits into, not their sum. Measured on
+        ;; the Dawnshard Grip's modifiers (100 and 40 Elemental) on
+        ;; TestSkillDmg in four states: bagged, worn, Spirit lowered by 312,
+        ;; and +50% Lightning added -- 216/86, 246/98, 198/79, 214/86, every
+        ;; one exact. The third is the lightning one: Lightning% counts, Fire%
+        ;; (287) and Cold% (39) do not.
+        (if (and (= t "Elemental") (not dot?))
+          (/ factor 3.0)
+          factor)))))
