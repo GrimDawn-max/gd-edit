@@ -307,9 +307,16 @@
   [record v]
   (if (vector? v)
     (let [skill-level (record "itemSkillLevel")]
-      (if (and (integer? skill-level)
-               (< -1 skill-level (count v)))
+      (cond
+        (and (integer? skill-level) (< -1 skill-level (count v)))
         (nth v skill-level)
+        ;; a level past the record's last rank is its last rank: c028_necklace
+        ;; (item level 30, so level 8) grants a skill of two ranks, and the
+        ;; game states the second's "26 Second Skill Recharge", not the
+        ;; first's 30; c015_blunt's Provoke likewise reads its third rank
+        (and (integer? skill-level) (>= skill-level (count v)) (seq v))
+        (peek v)
+        :else
         (first v)))
     v))
 
@@ -921,7 +928,9 @@
       ;; Many effects only depends on a single own `kv` pair.
       ;; If a `k` can be located in the effect-string-map, we can easily turn this
       ;; `kv` pair into a string
-      (if-let [msg (cond (and *pet-ability?* (= k "weaponDamagePct"))
+      ;; a pet modifier's weapon damage is the pet's too: Summon Familiar "3%
+      ;; Pet Basic Attack Damage" (b102a_blunt), 6 of 6 pet modifiers
+      (if-let [msg (cond (and (or *pet-ability?* *pet-modifier?*) (= k "weaponDamagePct"))
                          ["%s Pet Basic Attack Damage" [:percentage]]
                          ;; "+1 Summon", "+2 Summons"
                          (and (= k "petBurstSpawn") (number? v) (> (double v) 1.0))
@@ -1045,10 +1054,15 @@
                 pct-field (if (= "" idx) "conversionPercentage"
                               (str "conversionPercentage" idx))]
             (when-let [pct (percentage (lookup-and-resolve record pct-field))]
-              (format "%s %s Damage converted to %s Damage"
-                      pct
-                      (conversion-type-name (record (str "conversionInType" idx)))
-                      (conversion-type-name (record (str "conversionOutType" idx))))))
+              (if (str/blank? (str (record (str "conversionOutType" idx))))
+                ;; converted to nothing: c205_gun1h's Aegis of Menhir modifier
+                ;; turns Stun into no type, and the game reads it "100% Stun
+                ;; Duration Reduction" (the one such record)
+                (format "%s %s Duration Reduction" pct (record (str "conversionInType" idx)))
+                (format "%s %s Damage converted to %s Damage"
+                        pct
+                        (conversion-type-name (record (str "conversionInType" idx)))
+                        (conversion-type-name (record (str "conversionOutType" idx)))))))
           (str/starts-with? k "conversionOutType") nil
           (str/starts-with? k "conversionPercentage") nil
 
@@ -1114,10 +1128,12 @@
           (= k "skillChargeMultipliers") nil
 
 
+          ;; a duration with no reduction to last says nothing: Mark of the
+          ;; Moon (d312_medal) carries the 1 second alone and the game shows
+          ;; no line, where this printed "null Reduced target's Damage"
           (= k "offensiveTotalDamageReductionPercentDurationMin")
-          (format "%s Reduced target's Damage for %s Seconds"
-                  (percentage (lookup-and-resolve record "offensiveTotalDamageReductionPercentMin"))
-                  v)
+          (when-let [pct (percentage (lookup-and-resolve record "offensiveTotalDamageReductionPercentMin"))]
+            (format "%s Reduced target's Damage for %s Seconds" pct v))
           (= k"offensiveTotalDamageReductionPercentMin") nil
 
           (= k "offensiveSlowTotalSpeedDurationMin")
@@ -1333,7 +1349,9 @@
    "offensiveFreeze"    ["DamageFreeze" "Freeze target" "to"]
    "offensiveKnockdown" ["DamageKnockdown" "Knockdown target" "of"]
    "offensiveStun"      ["DamageStun" "Stun target" "of"]
-   "offensiveTrap"      ["DamageTrap" "Immobilize target" "to"]
+   ;; "of", unlike Freeze: "20% Chance of Immobilize target for 3 Seconds"
+   ;; (d001_waist), 12 of 12 game-built lines
+   "offensiveTrap"      ["DamageTrap" "Immobilize target" "of"]
    "offensivePetrify"   ["DamagePetrify" "Petrify target" "of"]
    "offensiveConvert"   ["DamageConvert" "Control target's mind" "of"]
    "offensiveDisruption" ["DamageDisruption" "Disrupt target's skills" "of"]})
