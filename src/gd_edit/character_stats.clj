@@ -307,11 +307,19 @@
   [{:keys [parts conversions]} & [[from to pct]]]
   (let [skill (when (and (string? from) (string? to) (number? pct) (contains? parts to))
                 {from {to (/ (double pct) 100.0)}})
+        ;; Elemental is a third each of Fire, Cold and Lightning and is raised
+        ;; as each: TestRetal2H's Seals of Resonance make 19.2% of its 911
+        ;; Physical Retaliation Elemental, and its 4% reads 6597 - 13846 in
+        ;; game, 233 more a whole than at the 16.9 of Elemental alone -- the
+        ;; 18.23 of Fire 16.9, Cold 16.9 and Lightning 20.9
+        factor (fn [t] (if (= t "Elemental")
+                         (/ (reduce + (map #(nth (get parts % [0 0 1.0]) 2) ["Fire" "Cold" "Lightning"])) 3.0)
+                         (nth (get parts t [0 0 1.0]) 2)))
         end (fn [i] (let [amounts (-> (into {} (for [[t v] parts] [t (nth v i)]))
                                       (convert conversions)
                                       (cond-> skill (convert skill)))]
                       (reduce + 0.0 (for [[t x] amounts]
-                                      (* x (nth (get parts t [0 0 1.0]) 2))))))]
+                                      (* x (factor t))))))]
     [(end 0) (end 1)]))
 
 (defn- retaliation-factors
@@ -336,23 +344,18 @@
   (let [st (compute character)
         ;; A bonus a record gives only by chance ("offensiveLightningModifier
         ;; Chance 30": Tempest's 30% Chance of +250% Lightning, Stormcaller's
-        ;; Pact's 33% Chance of +450%) is not on the character sheet: TestFocus's
-        ;; reads Lightning +2559%, exactly its other sources' 2001 + Elemental
-        ;; 419 + All Damage 139, while its Cold, Electrocute and Frostburn, which
-        ;; no chance touches, are what they always were. So the sheet's weapon
-        ;; damage leaves it out (:sure-totals).
-        ;; A granted skill's tooltip counts it at its chance instead: TestFocus's
-        ;; c305_necklace Lightning is 853 in game, 225% more than the sheet's
-        ;; bonuses give, which is Tempest's 250 x 30% = 75 and the Pact's 450 x
-        ;; 33% = 148.5 (and 2 of relic roll); TestRetal2H's 750 is Tempest's 75
-        ;; above its sheet's +2659%. Both hold for all 219 such lines.
+        ;; Pact's 33% Chance of +450%) counts at its chance. The sheet's
+        ;; modifier line leaves it out -- TestFocus's reads Lightning +2559%,
+        ;; its other sources' 2001 + Elemental 419 + All Damage 139 -- but the
+        ;; sheet's damage and every tooltip carry 30% of 250 and 33% of 450:
+        ;; TestFocus's Lightning Damage 4219 - 9123 is its 118.75 - 256.75 at
+        ;; 35.55 a point, not 33.30, and TestRetal2H's 21700 - 27016 is its
+        ;; 694.71 - 864.89 at 31.24 (Tempest's 75 above +2659%); its
+        ;; c305_necklace's granted Lightning is 853 and 750 the same way.
         chancy (fn [r] (for [f damage-bonus-fields
                              :let [c (get r (str f "Chance"))]
                              :when (and (number? c) (< 0.0 (double c) 100.0))]
                          [f (/ (double c) 100.0)]))
-        sure (fn [s] (if-let [r (:record s)]
-                       (assoc s :record (apply dissoc r (map first (chancy r))))
-                       s))
         weighted (fn [s] (if-let [r (:record s)]
                            (assoc s :record (reduce (fn [r [f w]]
                                                       (update r f #(if (sequential? %)
@@ -366,7 +369,6 @@
         parts {:parts (retaliation-parts character)
                :conversions (conversions character)}]
     {:totals (totals weighted)
-     :sure-totals (totals sure)
      :cunning (double (get-in st [:exact :cunning]))
      :spirit (double (get-in st [:exact :spirit]))
      :retaliation (retaliation-range parts)
@@ -530,8 +532,12 @@
                [in (reduce (fn [m [_ out p]] (update m out (fnil + 0.0) (/ (* p scale) 100.0))) {} cs)]))))
 
 (def ^:private dot-of-hit
-  "The damage over time a conversion of a hit type carries its DoT to."
-  #{"Physical" "Fire" "Cold" "Lightning" "Poison" "Life"})
+  "The damage over time a conversion of a hit type carries its DoT to.
+  Elemental's is a third each of Burn, Frostburn and Electrocute: TestRetal2H's
+  Seals of Resonance turn 19.2% of its 9 Internal Trauma Elemental, and its
+  sheet's damage over time is 3187, 28 more than its Electrocute alone -- 1.73
+  at the mean of Burn 10.26, Frostburn 10.11 and Electrocute 27.88."
+  #{"Physical" "Fire" "Cold" "Lightning" "Poison" "Life" "Elemental"})
 
 (defn- held-weapon-sources
   "A held weapon's own damage as a source: its record's offensive<Type>Min/Max
@@ -583,7 +589,7 @@
   {field pct}, is added to the character's bonuses: a skill's own. See above."
   ([character] (weapon-damage character nil))
   ([character extra]
-  (let [bonuses (cond-> (let [b (damage-bonuses character)] (assoc b :totals (:sure-totals b)))
+  (let [bonuses (cond-> (damage-bonuses character)
                   (seq extra) (update :totals #(merge-with + % extra)))
         conv (conversions character)
         hands (res/weapon-hands character)
@@ -671,7 +677,7 @@
                 ;; a conversion moves the type's damage over time too: TestNight's
                 ;; 100% Physical -> Acid makes its 37-48 Internal Trauma Poison,
                 ;; and its sheet's Poison 2777 - 3057 is (72 + 37-48) x 25.47
-                dots (merge (select-keys dots ["Bleeding"]) (convert (dissoc dots "Bleeding") true))]
+                dots (thirds (merge (select-keys dots ["Bleeding"]) (convert (dissoc dots "Bleeding") true)))]
             (mapv + (raised (thirds (convert hits false)) false) (raised dots true))))
         outs (get conv "Physical" {})
         kept (* (- 1.0 (reduce + 0.0 (vals outs))) (factor "Physical" false))
@@ -690,8 +696,13 @@
      ;; 651, and in game 25% Main Hand Damage is 145 - 164 where 300% is 1720 -
      ;; 1950, which is 572.7 - 649.5 raised and 1.7 not
      :main-fixed (if (nil? (:main hands)) moved 0.0)
-     :off (when (and (:off hands) attacks?)
-            (cond-> (one-hand :off) attacks? (->> (mapv + [kept kept]))))
+     :off (cond
+            (and (:off hands) attacks?) (mapv + [kept kept] (one-hand :off))
+            ;; a two-handed weapon's second copy, in the off-hand slot, is a
+            ;; weapon of its own to the game, its own rolls and components:
+            ;; a wave states it as the Off-Hand (see item-summary)
+            two-handed? (one-hand :off))
+     :two-handed? two-handed?
      :off-fixed (if (and (:off hands) attacks?) moved 0.0)
      ;; with a weapon in each hand, a skill that does not strike with a
      ;; weapon -- a projectile, a nova, a spell -- takes both weapons' damage
