@@ -162,12 +162,15 @@
                               [(apply
                                 merge-summaries
                                 (isum/sum-skill-lines
-                                [(isum/effect-summary
-                                 (->> (dissoc base "defensiveProtection" "offensivePhysicalMin"
-                                              "offensivePierceRatioMin")
-                                      (remove (fn [[k _]] (str/starts-with? k "offensiveBase")))
-                                      (into {})))
-                                (doall (isum/proc-lines (:procs shown)))
+                                [;; procs among the item's own lines, as item-summary has them
+                                 (binding [isum/*inline-procs* (doall (map (fn [[k b ls]] [k b (doall (flatten ls))])
+                                                                           (isum/proc-lines (:procs shown))))]
+                                   (doall
+                                    (isum/effect-summary
+                                     (->> (dissoc base "defensiveProtection" "offensivePhysicalMin"
+                                                  "offensivePierceRatioMin")
+                                          (remove (fn [[k _]] (str/starts-with? k "offensiveBase")))
+                                          (into {})))))
                                 ;; an affix's stats are in the item's own lines
                                 ;; already; what is left is what does not roll
                                 (some-> (dbu/record-by-name (:prefix-name it)) at-level

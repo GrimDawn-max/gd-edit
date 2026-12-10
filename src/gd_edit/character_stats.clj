@@ -280,6 +280,22 @@
      :retaliation (retaliation-range character)
      :retaliation-factors (retaliation-factors character)}))
 
+(defn pet-damage-bonuses
+  "damage-bonuses for a pet that scales with pet bonuses: the character's
+  Bonus to All Pets totals, and no attribute term -- a pet's 110 Physical is
+  259 with +135% All Damage, 1 + 135/100 exactly."
+  [character]
+  {:totals (res/pet-bonus-totals character damage-bonus-fields)
+   :cunning 0.0
+   :spirit 0.0})
+
+(defn pet-life-and-energy-bonus
+  "The character's pet bonus to Health and Energy, in percent."
+  [character]
+  (let [t (res/pet-bonus-totals character ["characterLifeModifier" "characterManaModifier"])]
+    {:life (double (get t "characterLifeModifier" 0.0))
+     :energy (double (get t "characterManaModifier" 0.0))}))
+
 (defn skill-damage-factor
   "What a skill's damage of type `t` (as named in its field: \"Fire\",
   \"Life\", \"Bleeding\"...) is multiplied by for the character `bonuses`

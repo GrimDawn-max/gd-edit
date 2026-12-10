@@ -196,7 +196,10 @@
   [record]
   (->> record
        (filter #(str/starts-with? (key %) "augmentSkill"))
-       (group-by (comp last key))
+       (group-by #(re-find #"\d+$" (key %)))
+       ;; in the record's numbering, which is the order the game lists them in:
+       ;; Devouring Swarm, Fighting Spirit, Reaping Strike, Bloody Pox
+       (sort-by #(some-> (key %) Long/parseLong))
        vals
        (map #(into {} %))
        (s/transform [s/ALL s/MAP-KEYS] (fn [k]
@@ -217,7 +220,8 @@
   [record]
   (->> record
        (filter #(str/starts-with? (key %) "augmentMastery"))
-       (group-by (comp last key))
+       (group-by #(re-find #"\d+$" (key %)))
+       (sort-by #(some-> (key %) Long/parseLong))
        vals
        (map #(into {} %))
        (s/transform [s/ALL s/MAP-KEYS] (fn [k]
@@ -239,6 +243,11 @@
                                          (if (str/includes? k "modified")
                                            :name
                                            :modifier)))
+       ;; in the order of the modified skill's record path, as the game lists
+       ;; them: Field Command and War Cry (playerclass01) above Vindictive Flame
+       ;; (02) above Callidor's Tempest (05); Amatok's Pact above Avalanche
+       ;; (both playerclass10, wpattack02). Fits all eight captured items.
+       (sort-by #(str/lower-case (str (:name %))))
        (s/transform [s/ALL :name] #(dbu/skill-name-from-record (dbu/record-by-name %)))
        (s/transform [s/ALL :modifier] #(dbu/record-by-name %))))
 
@@ -759,6 +768,17 @@
     (double (Math/round (* (double v) f)))
     v))
 
+(def ^:dynamic *inline-procs*
+  "The item's \"N% Chance of ...\" lines, which the game puts among the item's
+  own lines -- after the flat damage, before Energy Burn -- rather than after
+  them. Bound around the item's own effect-summary only."
+  nil)
+
+(def ^:dynamic *affix-racial*
+  "An item's affixes' \"+15% Damage to Aetherials\" lines, shown among the
+  item's own lines -- where the game has them -- instead of after them."
+  nil)
+
 (def ^:dynamic *stat-ranges*
   "field -> [low high] for the item being summarized, or nil.
 
@@ -965,9 +985,11 @@
           (= k "offensiveTotalResistanceReductionAbsoluteMin") nil
 
           (= k "projectileFragmentsLaunchNumberMin")
+          ;; "4 - 7 Fragments", spaced as the game spaces it
           (format "%s Fragments"
-                  (->> (collect-val-range record "projectileFragmentsLaunchNumber")
-                       range-str))
+                  (str/replace (->> (collect-val-range record "projectileFragmentsLaunchNumber")
+                                    range-str)
+                               #"(\d)-(\d)" "$1 - $2"))
           (= k "projectileFragmentsLaunchNumberMax") nil
 
           (= k "offensiveSlowRunSpeedDurationMin")
@@ -1075,9 +1097,12 @@
 (defn- chance-prefix
   "'33% Chance of ' when the record gives this stat only some of the time."
   [record stem]
-  (when-let [c (lookup-and-resolve record (str stem "Chance"))]
-    (when (pos? (double c))
-      (str (yellow (str (n->str c) "%")) " Chance of "))))
+  ;; a stat in the record's chance group ("Global") is said once, under the
+  ;; group's own line -- "33% Chance for one of the following:" -- not per stat
+  (when-not (some-> (lookup-and-resolve record (str stem "Global")) double pos?)
+    (when-let [c (lookup-and-resolve record (str stem "Chance"))]
+      (when (pos? (double c))
+        (str (yellow (str (n->str c) "%")) " Chance of ")))))
 
 (def ^:private damage-kinds
   "Damage type field infix -> [flat-tag fallback, modifier tag fallback]."
@@ -1223,12 +1248,49 @@
                   (format " (%d - %d)" (Math/round (* lo (/ (double v) 100.0)))
                           (Math/round (* hi (/ (double v) 100.0)))))))))
 
-     ;; ---- a skill's own area: "10 Meter Radius" (Deathstalker's Aura of
-     ;; Darkness). A modifier's is an increase, "+2 Meter Target Area".
-     (when (and (= k "skillTargetRadius") (not *skill-modifier?*)
-                (re-find #"SkillBuff|Toggled|Aura" (str (get record "Class"))))
-       (when (number? v)
-         (str (yellow (n->str v)) " Meter Radius")))
+     ;; ---- a skill's own numbers, stated plainly. A modifier's are changes
+     ;; ("+2 Meter Target Area", "+15% Chance to be Used") and keep their sign.
+     ;; The game's words: "10 Meter Radius" (Aura of Darkness, Shattering
+     ;; Force, Despair) but "1 Meter Target Area" for a lightning strike
+     ;; (Lightning Bolt), one decimal ("3.8" for Ring of Steel's 3.75).
+     (when (and (not *skill-modifier?*) (number? v) (pos? (double v))
+                (re-find #"^Skill|^Pet|Buff|Aura" (str (get record "Class"))))
+       (let [one (fn [x] (n->str (/ (Math/round (* 10.0 (double x))) 10.0)))]
+         (case k
+           "skillTargetRadius"
+           (str (yellow (one v))
+                (if (re-find #"Lightning" (str (get record "Class"))) " Meter Target Area" " Meter Radius"))
+           "projectileLaunchNumber" (str (yellow (n->str v)) " Projectile(s)")
+           "skillChanceWeight" (str (yellow (str (n->str v) "%")) " Chance to be Used")
+           "skillTargetAngle" (str (yellow (n->str v)) " Degree Attack Arc")
+           ;; a summon's own limit is not stated (Deathstalker, Revenant of
+           ;; Og'Napesh); a modifier's "+1 Summon Limit" is
+           "petLimit" :skip
+           ;; one target is every skill's default, and the game says nothing
+           "skillTargetNumber" (if (> (double v) 1.0) (str (yellow (n->str v)) " Target Maximum") :skip)
+           nil)))
+
+     ;; Elemental Seal: "33% Chance for one of the following:", then the
+     ;; stats that are in the group, each without a chance of its own
+     (when (= k "offensiveGlobalChance")
+       (if (and (number? v) (pos? (double v)))
+         (str (yellow (str (n->str v) "%")) " Chance for one of the following:")
+         :skip))
+
+     ;; "Total Retaliation Damage Modified by -25%" (Anguish), the retaliation
+     ;; twin of "Total Damage Modified by"
+     (when (and (= k "retaliationDamageMultModifier") (number? v))
+       (str "Total Retaliation Damage Modified by " (yellow (str (n->str v) "%"))))
+
+     ;; "Stun target for 0.5 - 1 Seconds" when the stun is a range (Lightning
+     ;; Bolt), "Stun target for 1 Second" when it is not
+     (when (and (= k "offensiveStunMin") (number? v))
+       (let [mx (num "offensiveStunMax")]
+         (if (and mx (> mx (double v)))
+           (str (chance-prefix record "offensiveStun") "Stun target for " (yellow (str (n->str v) " - " (n->str mx))) " Seconds")
+           (with-ranges (str (chance-prefix record "offensiveStun") "Stun target for " (yellow (n->str v)) (if (== 1.0 (double v)) " Second" " Seconds"))
+             (rng (range-of k))))))
+     (when (= k "offensiveStunMax") :skip)
 
      ;; ---- one-number stats in the game's words
      (when-let [[fmt tag fallback sign? pct?] (simple-lines k)]
@@ -1419,8 +1481,14 @@
   [67-100] is the difference between a number and a judgement, and it is what
   the game's own tooltip does."
   [record kv]
-  (let [line (when (string? (first kv)) (game-line record (first kv)))]
+  (let [v0 (when (string? (first kv)) (lookup-and-resolve record (first kv)))
+        line (when (and (string? (first kv)) (not (and (number? v0) (zero? (double v0)))))
+               (game-line record (first kv)))]
     (cond
+      ;; a value of 0 is a line the game does not print: Elemental Seal at
+      ;; level 1 has "0% Slower Enemy Attack" in its record, Wyrmbreath "0%
+      ;; Reduced target's Damage"
+      (and (number? v0) (zero? (double v0))) nil
       (= :skip line) nil
       (string? line) line
       :else (effect-kv->string-old record kv))))
@@ -1511,35 +1579,90 @@
 
 (declare skill-mods-summary effect-summary indent)
 
+(def ^:private pet-bonus-cache (atom [nil nil]))
+
+(defn- pet-damage-bonuses
+  "character-stats/pet-damage-bonuses for the loaded character, once per character."
+  []
+  (let [ch (or *character* @globals/character)]
+    (when (seq (:equipment ch))
+      (let [[k v] @pet-bonus-cache]
+        (if (identical? k ch)
+          v
+          (let [v (try (assoc (character-stats/pet-damage-bonuses ch)
+                              :life-energy (character-stats/pet-life-and-energy-bonus ch))
+                       (catch Throwable _ nil))]
+            (reset! pet-bonus-cache [ch v])
+            v))))))
+
 (defn- pet-abilities
-  "The \"<Pet> Abilities:\" block the game adds under a skill that summons a
-  pet: each of the pet's skills marked isPetDisplayable, by name, with its
-  figures. Deathstalker's are the character's own bonuses applied -- its record
-  is PetPlayerScaling and the game's 4317 Physical, 974-1611 Acid and 810
-  Bleeding per second are the player's factors exactly. Pets that scale with
-  pet bonuses are left out until one is measured."
+  "What the game adds under a skill that summons a pet.
+
+  A pet that scales with pet bonuses (Class Pet) first states its Health and
+  Energy: its attribute equations at its level, raised by its own passives and
+  the character's pet bonuses, truncated -- the Revenant of Og'Napesh's 38930
+  Health is 17695.8 x (1 + (92 + 28)/100). Then \"<Pet> Abilities:\": each of
+  its skills marked isPetDisplayable, at the level the pet gives it, scaled by
+  the character's pet bonuses with no attribute term (259-602 Physical and 360
+  Fire from 110-256 and 95). Deathstalker's record is PetPlayerScaling instead:
+  no Health line, and the character's own factors (4317 Physical, 974-1611
+  Acid, 810 Bleeding per second)."
   [skill recursion-blocks]
   (let [pets (get skill "spawnObjects")
-        pet (some-> (if (sequential? pets) (last pets) pets) not-empty str dbu/record-by-name)]
-    (when (and pet (= "PetPlayerScaling" (str (get pet "Class"))))
-      (let [abilities (for [i (range 1 20)
-                            :let [sn (some-> (get pet (str "skillName" i)) not-empty str)
-                                  r (some-> sn dbu/record-by-name)
-                                  b (some-> r (get "buffSkillName") not-empty str dbu/record-by-name)
+        pets (if (sequential? pets) (vec pets) [pets])
+        idx (some-> (get skill "itemSkillLevel") long)
+        pet (some-> (if (and idx (seq pets)) (nth pets (min idx (dec (count pets)))) (peek pets))
+                    not-empty str dbu/record-by-name)
+        cls (str (get pet "Class"))
+        player? (= "PetPlayerScaling" cls)
+        ch (or *character* @globals/character)]
+    (when (and pet (or player? (= "Pet" cls)))
+      (let [ev (fn [eqn vars] (when (some-> eqn str not-empty)
+                                (try (double (eq/evaluate (str eqn) vars)) (catch Throwable _ nil))))
+            char-level (double (or (:character-level ch) 1))
+            pet-level (or (ev (get pet "charLevel") {"charLevel" char-level}) char-level)
+            skill-level (fn [i] (max 1 (long (or (ev (get pet (str "skillLevel" i)) {"charLevel" pet-level}) 1))))
+            at (fn [r lvl] (assoc r "itemSkillLevel" (dec lvl)))
+            pet-skills (for [i (range 1 20)
+                             :let [r (some-> (get pet (str "skillName" i)) not-empty str dbu/record-by-name)]
+                             :when r]
+                         [i r])
+            pb (when-not player? (pet-damage-bonuses))
+            sum-own (fn [f] (reduce + 0.0 (for [[i r] pet-skills
+                                                :let [v (lookup-and-resolve- (at r (skill-level i)) f)]
+                                                :when (number? v)]
+                                            (double v))))
+            vitals (when (and (not player?) pb)
+                     (let [eqs (some-> (get pet "characterAttributeEquations") not-empty str dbu/record-by-name)
+                           life (ev (get eqs "characterLife") {"charLevel" pet-level})
+                           mana (ev (get eqs "characterMana") {"charLevel" pet-level})
+                           le (:life-energy pb)]
+                       (remove nil?
+                               [(when life (str (yellow (str (long (* life (+ 1.0 (/ (+ (sum-own "characterLifeModifier") (:life le 0.0)) 100.0))))))
+                                                " Health"))
+                                (when mana (str (yellow (str (long (* mana (+ 1.0 (/ (+ (sum-own "characterManaModifier") (:energy le 0.0)) 100.0))))))
+                                                " Energy"))])))
+            abilities (for [[i r] pet-skills
+                            :let [b (some-> r (get "buffSkillName") not-empty str dbu/record-by-name)
                                   shown (cond (= 1 (some-> (get r "isPetDisplayable") long)) r
                                               (= 1 (some-> (get b "isPetDisplayable") long)) b)]
                             :when shown
-                            :let [lines (->> (binding [*skill-damage* (character-damage-bonuses)]
-                                               (doall (flatten (effect-summary shown (conj recursion-blocks :item-skill :buff-skill)))))
-                                             (remove #(str/blank? (str %))))]
+                            :let [lines (->> (binding [*skill-damage* (if player? (character-damage-bonuses) pb)]
+                                               (doall (flatten (effect-summary (at shown (skill-level i))
+                                                                               (conj recursion-blocks :item-skill :buff-skill)))))
+                                             (remove #(str/blank? (str %))))
+                                  nm (dbu/skill-name-from-record shown)]
                             :when (seq lines)]
-                        [(indent (or (dbu/skill-name-from-record shown) "")) (map #(indent (indent %)) lines)])]
-        (when (seq abilities)
-          (concat [""
-                   (str (or (not-empty (str (get pet "description")))
-                            (str/replace (str (dbu/skill-name-from-record skill)) #"^Summon " ""))
-                        " Abilities:")]
-                  abilities))))))
+                        (if (str/blank? (str nm))
+                          (map indent lines)
+                          [(indent nm) (map #(indent (indent %)) lines)]))]
+        (concat vitals
+                (when (seq abilities)
+                  (concat [""
+                           (str (or (not-empty (str (get pet "description")))
+                                    (str/replace (str (dbu/skill-name-from-record skill)) #"^Summon " ""))
+                                " Abilities:")]
+                          abilities)))))))
 
 ;; defined below, and used here to group a skill's modifiers under its name
 (declare indent-all)
@@ -1561,16 +1684,157 @@
     ;; which then carries two different "to"s meaning two different things.
     [(yellow name) (indent-all lines)]))
 
-(defn effect-display-order
-  [key-name]
-  (cond
-    (str/starts-with? key-name "characterStrength") 100
-    (str/starts-with? key-name "characterLife") 200
-    (str/starts-with? key-name "characterManaRegen") 300
-    (str/starts-with? key-name "character") 400
-    (str/starts-with? key-name "offensive") 500
-    (str/starts-with? key-name "defensive") 600
-    :else Integer/MAX_VALUE))
+(def ^:private item-line-order
+  "An item's own lines in the game's order, field by field. Worked out from the
+  items of the TestRolls captures, pair by pair: no pair of lines seen one above
+  the other is contradicted by it. Fields never seen
+  together keep the order of their kind -- damage type Physical, Pierce, Fire,
+  Cold, Lightning, Acid, Vitality, Aether, Chaos, Elemental, Bleeding. \"+138% to
+  All Damage\" heads the damage bonuses (Witchblade's suffix)."
+  ["offensivePhysicalMin" "offensivePierceRatioMin" "defensiveBlock"
+   "blockRecoveryTime" "defensiveProtection" "offensiveBasePhysicalMin"
+   "offensiveBasePierceMin" "offensiveBaseFireMin" "offensiveBaseColdMin"
+   "offensiveBaseLightningMin" "offensiveBasePoisonMin" "offensiveBaseLifeMin"
+   "offensiveBaseAetherMin" "offensiveBaseChaosMin"
+   "offensiveBaseElementalMin" "offensiveBaseBleedingMin"
+   "offensiveBonusPhysicalMin" "offensivePierceMin" "offensiveFireMin"
+   "offensiveColdMin" "offensiveLightningMin" "offensivePoisonMin"
+   "offensiveLifeMin" "offensiveAetherMin" "offensiveChaosMin"
+   "offensiveElementalMin" "offensiveBleedingMin"
+   "offensivePercentCurrentLifeMin" "offensiveSlowPhysicalMin"
+   "offensiveSlowBleedingMin" "offensiveSlowFireMin" "offensiveSlowColdMin"
+   "offensiveSlowLightningMin" "offensiveSlowPoisonMin" "offensiveSlowLifeMin"
+   "offensiveSlowManaLeachMin" "offensiveManaBurnDrainMin"
+   "offensiveCritDamageModifier" "offensiveTotalDamageModifier"
+   "offensivePhysicalModifier" "offensivePierceModifier"
+   "offensiveFireModifier" "offensiveColdModifier"
+   "offensiveLightningModifier" "offensivePoisonModifier"
+   "offensiveLifeModifier" "offensiveAetherModifier" "characterMana"
+   "offensiveChaosModifier" "offensiveElementalModifier"
+   "offensiveBleedingModifier" "offensiveSlowPhysicalModifier"
+   "offensiveSlowBleedingModifier" "offensiveSlowFireModifier"
+   "offensiveSlowColdModifier" "offensiveSlowLightningModifier"
+   "offensiveSlowPoisonModifier" "offensiveSlowLifeModifier"
+   "offensiveStunMin" "offensiveFreezeMin" "offensiveKnockdownMin"
+   "offensivePetrifyMin" "offensiveTrapMin" "offensiveFearMin"
+   "offensiveLifeLeechMin" "offensiveConfusionMin" "offensiveStunModifier"
+   "offensiveSlowTotalSpeedMin" "offensiveSlowRunSpeedMin"
+   "offensiveSlowAttackSpeedMin" "offensiveSlowOffensiveAbilityMin"
+   "offensiveSlowDefensiveAbilityMin" "offensiveSlowDefensiveReductionMin"
+   "offensiveSlowOffensiveReductionMin" "offensivePhysicalReductionPercentMin"
+   "offensiveTotalDamageReductionPercentMin"
+   "offensiveTotalResistanceReductionPercentMin"
+   "offensiveTotalResistanceReductionAbsoluteMin" "offensiveFumbleMin"
+   "offensiveProjectileFumbleMin" "conversionInType" "conversionInType2"
+   "characterStrength" "characterDexterity" "characterIntelligence"
+   "characterLife" "characterManaModifier" "characterStrengthModifier"
+   "characterDexterityModifier" "characterIntelligenceModifier"
+   "characterOffensiveAbility" "characterDefensiveAbility"
+   "characterDefensiveAbilityModifier" "characterLifeModifier"
+   "characterLifeRegen" "characterLifeRegenModifier"
+   "characterManaRegenModifier" "characterManaRegen"
+   "characterOffensiveAbilityModifier" "characterTotalSpeedModifier"
+   "characterAttackSpeedModifier" "characterSpellCastSpeedModifier"
+   "characterRunSpeedModifier" "characterAttackSpeedMaxModifier"
+   "characterRunSpeedMaxModifier" "characterSpellCastSpeedMaxModifier"
+   "characterDeflectProjectile" "characterLightRadius"
+   "characterIncreasedExperience" "defensiveProtectionModifier"
+   "defensiveProtectionBonus" "defensiveAbsorptionModifier"
+   "defensiveBlockModifier" "defensiveBlockAmountModifier" "defensivePhysical"
+   "defensivePierce" "defensiveFire" "defensiveCold" "defensiveLightning"
+   "defensivePoison" "defensiveLife" "defensiveAether" "defensiveChaos"
+   "defensiveElementalResistance" "defensiveBleeding" "defensiveLifeMaxResist"
+   "defensiveDisruption" "defensiveStun" "defensiveFreeze"
+   "defensiveSlowLifeLeach" "defensiveTotalSpeedResistance"
+   "retaliationPhysicalMin" "retaliationPierceMin" "retaliationFireMin"
+   "retaliationColdMin" "retaliationLightningMin" "retaliationPoisonMin"
+   "retaliationLifeMin" "retaliationAetherMin" "retaliationChaosMin"
+   "retaliationElementalMin" "retaliationBleedingMin"
+   "retaliationSlowPhysicalMin" "retaliationSlowBleedingMin"
+   "retaliationSlowFireMin" "retaliationSlowColdMin"
+   "retaliationSlowLightningMin" "retaliationSlowPoisonMin"
+   "retaliationSlowLifeMin" "retaliationSlowManaLeachMin"
+   "retaliationSlowAttackSpeedMin" "retaliationPhysicalModifier"
+   "retaliationPierceModifier" "retaliationFireModifier"
+   "retaliationColdModifier" "retaliationLightningModifier"
+   "retaliationPoisonModifier" "retaliationLifeModifier"
+   "retaliationAetherModifier" "retaliationChaosModifier"
+   "retaliationElementalModifier" "retaliationBleedingModifier"
+   "retaliationTotalDamageModifier" "retaliationFearMin"
+   "retaliationConfusionMin" "skillCooldownReduction" "augmentAllLevel"])
+
+(def ^:private item-line-rank*
+  (into {} (map-indexed (fn [i k] [k i]) item-line-order)))
+
+(defn item-line-rank
+  "Where the game puts field `k` among an item's lines. A field the captures
+  never showed goes at the end of its kind."
+  [k]
+  (or (item-line-rank* k)
+      ;; a chance group ("30% Chance of:" and its stats) comes straight after
+      ;; the weapon's own damage, before any other flat damage (Prismatic
+      ;; Eviscerator, Glacial Prismatic Eviscerator)
+      (when (= k "offensiveGlobalChance") (- (item-line-rank* "offensiveBonusPhysicalMin") 0.5))
+      (let [n (count item-line-order)
+            after (fn [anchor] (+ (item-line-rank* anchor) 0.5))]
+        (cond
+          (str/starts-with? k "offensive") (after "offensiveProjectileFumbleMin")
+          (str/starts-with? k "conversion") (after "conversionInType2")
+          (str/starts-with? k "character") (after "characterIncreasedExperience")
+          (str/starts-with? k "defensive") (after "defensiveTotalSpeedResistance")
+          (str/starts-with? k "retaliation") (after "retaliationConfusionMin")
+          :else (+ n 1)))))
+
+(def ^:private skill-type-order
+  ["Physical" "Pierce" "Fire" "Cold" "Lightning" "Poison" "Life" "Aether" "Chaos" "Elemental" "Bleeding"])
+
+(def ^:private skill-cc-order
+  ["Stun" "Freeze" "Knockdown" "Petrify" "Trap" "Confusion" "Fear"
+   "SlowTotalSpeed" "SlowRunSpeed" "SlowAttackSpeed" "SlowOffensiveAbility" "SlowDefensiveAbility" "SlowDefensiveReduction"
+   "SlowOffensiveReduction" "TotalResistanceReduction" "TotalDamageReductionPercent" "Fumble" "ProjectileFumble"])
+
+(defn skill-line-rank
+  "Where the game puts field `k` of a granted skill's tooltip. Read off every
+  granted skill in the TestRolls and TestSkillDmg captures: energy cost,
+  recharge, duration, projectiles, then area (radius, arc, targets), chance to
+  be used, the weapon or retaliation damage it adds, a chance group, flat
+  damage by type, damage over time by type, other offensive bonuses, the
+  character bonuses of a buff, crowd control and the reductions it inflicts,
+  resistances, retaliation."
+  [record k]
+  (let [ti (fn [t] (let [i (.indexOf ^java.util.List skill-type-order t)] (if (neg? i) 50 i)))
+        global? (fn [stem] (some-> (get record (str stem "Global")) str (#{"1" "1.0"})))]
+    (or
+     ({"skillManaCost" 0 "skillCooldownTime" 1 "cooldownTime" 1 "skillActiveDuration" 2
+       "projectileLaunchNumber" 3 "skillProjectileNumber" 3
+       "projectilePiercingChance" 4 "piercingProjectile" 4
+       "skillTargetRadius" 5 "projectileExplosionRadius" 5 "skillTargetAngle" 5.1 "skillTargetNumber" 5.2
+       "projectileFragmentsLaunchNumberMin" 5.3 "waveDistance" 5.4
+       "skillChanceWeight" 6 "retaliationDamagePct" 7 "weaponDamagePct" 7
+       "offensiveGlobalChance" 8 "offensiveDamageMultModifier" 11
+       ;; Blood of Dreeg "Restores 3% Health per second" above "+8% Health";
+       ;; Shadow Strike "+1 Charges" above "120% Weapon Damage"; Wereraven
+       ;; "6% Absorption" above its conversion
+       "skillLifePercent" 0.5 "skillLifeBonus" 0.5 "skillLifePercentBuffDuration" 0.5
+       "cooldownCharges" 1.5 "damageAbsorptionPercent" 11.4} k)
+     (when-let [[_ stem] (re-matches #"(offensive(?:Slow)?\w+?)(Min|Max|Chance|DurationMin|DurationMax|Modifier|DurationModifier)?" k)]
+       (when (global? stem)
+         (+ 8.5 (/ (ti (or (some #(when (str/includes? stem %) %) skill-type-order) "")) 1000.0))))
+     (when-let [[_ t] (re-matches #"offensive(\w+?)(Min|Max)" k)]
+       (when (some #{t} skill-type-order) (+ 9 (/ (ti t) 100.0))))
+     (when-let [[_ t] (re-matches #"offensiveSlow(\w+?)(Min|Max|DurationMin|DurationMax)" k)]
+       (when (some #{t} skill-type-order) (+ 10 (/ (ti t) 100.0))))
+     (when-let [cc (first (keep-indexed (fn [i c] (when (str/starts-with? k (str "offensive" c)) i)) skill-cc-order))]
+       (+ 13 (/ cc 100.0)))
+     (when (str/starts-with? k "offensive") 11)
+     ;; "50% Physical Damage converted to Aether Damage" comes after the damage
+     ;; bonuses and before "+18 Offensive Ability"
+     (when (str/starts-with? k "conversion") 11.5)
+     (when (str/starts-with? k "character") 12)
+     (when-let [[_ t] (re-matches #"defensive(\w+?)(Modifier|Resistance)?" k)]
+       (+ 14 (/ (ti (if (= t "ElementalResistance") "Elemental" t)) 100.0)))
+     (when (str/starts-with? k "retaliation") 15)
+     20)))
 
 (defn indent
   [s]
@@ -1594,6 +1858,28 @@
     (nil? v) nil
     (not (sequential? v)) [v]
     :else v))
+
+(declare race-plural)
+
+(defn racial-lines
+  "\"+15% Damage to Aetherials\" and the like, for `record`."
+  [record]
+  (remove nil?
+           (flatten
+            ;; highest race number first, as in game: Aether Corruptions
+            ;; (Race005) above Aetherials (Race003), Beasts (Race012) above
+            ;; Beastkin (Race002)
+            (for [race-tag (sort #(compare (str %2) (str %1)) (wrap-if-single (record "racialBonusRace")))]
+              [(when-let [absolute-dmg (lookup-and-resolve record "racialBonusAbsoluteDamage")]
+                 (format "%s Damage to %s" (signed-number absolute-dmg ) (race-plural race-tag)))
+               (when-let [percent-def (lookup-and-resolve record "racialBonusPercentDefense")]
+                 (format "%s Less Damage from %s" (percentage percent-def ) (race-plural race-tag)))
+               ;; through lookup-and-resolve like its two neighbours: on a skill
+               ;; record this is a value per rank -- Oathkeeper's weapon attack
+               ;; carries 20 of them -- and reading it raw hands a vector to
+               ;; code that expects a number, which throws rather than printing
+               (when-let [dmg-percent (lookup-and-resolve record "racialBonusPercentDamage")]
+                 (format "%s Damage to %s" (signed-percentage dmg-percent) (race-plural race-tag)))]))))
 
 (defn split-subrecords
   [record]
@@ -1710,27 +1996,32 @@
          record (cond-> record
                     item-skill-level
                     (assoc "itemSkillLevel" item-skill-level))
+         ;; a projectile area skill says how many projectiles it fires even
+         ;; when its record leaves the count at the default: Elemental Seal and
+         ;; Earthquake show "1 Projectile(s)" in game; a plain projectile
+         ;; (Throw Feces) shows none
+         record (cond-> record
+                  (and (= "Skill_AttackProjectileAreaEffect" (str (record "Class")))
+                       (not (record "projectileLaunchNumber")))
+                  (assoc "projectileLaunchNumber" (or (record "skillProjectileNumber") 1)))
          sub-records (split-subrecords record)
          record (sub-records :main)
          sub-records (-> sub-records
                          (dissoc :main)
                          vals)]
 
+     ;; a skill modifier's lines follow the same order as a skill's: Forcewave
+     ;; "80% Weapon Damage"; War Cry "-1 Second Skill Recharge" above "Stun
+     ;; target for 2 Seconds"; Vindictive Flame "+2 Meter Target Area" above
+     ;; its conversions
+     (let [skill? (some recursion-blocks [:item-skill :buff-skill :pet-skill :skill-mods])
+           racial (concat (when-not (and *affix-racial* (recursion-blocks :affix)) (racial-lines record))
+                          (when (empty? recursion-blocks) *affix-racial*))
+           rank item-line-rank]
      (->> (concat
 
-           ;; Racial bonuses
-           (flatten
-            (for [race-tag (wrap-if-single (record "racialBonusRace"))]
-              [(when-let [absolute-dmg (lookup-and-resolve record "racialBonusAbsoluteDamage")]
-                 (format "%s Damage to %s" (signed-number absolute-dmg ) (race-plural race-tag)))
-               (when-let [percent-def (lookup-and-resolve record "racialBonusPercentDefense")]
-                 (format "%s Less Damage from %s" (percentage percent-def ) (race-plural race-tag)))
-               ;; through lookup-and-resolve like its two neighbours: on a skill
-               ;; record this is a value per rank -- Oathkeeper's weapon attack
-               ;; carries 20 of them -- and reading it raw hands a vector to
-               ;; code that expects a number, which throws rather than printing
-               (when-let [dmg-percent (lookup-and-resolve record "racialBonusPercentDamage")]
-                 (format "%s Damage to %s" (signed-percentage dmg-percent) (race-plural race-tag)))]))
+           ;; Racial bonuses: a skill's first; an item's among its damage bonuses
+           (when skill? racial)
 
            ;; General effects. An affix's are already in the item's own lines
            ;; -- the engine rolls them together -- so for one only what the
@@ -1739,8 +2030,31 @@
                          (filter #(and (string? (key %))
                                        (not (primary-only-fields (key %)))
                                        (looks-like-effect-keyname (key %))))
-                         (sort-by key #(< (effect-display-order %) (effect-display-order %2))))]
-             (effect-kv->string record kv))
+                         ((fn [kvs]
+                            ;; a skill's lines in the game's order; an item's as before
+                            (if skill?
+                              (sort-by (fn [[k _]] [(skill-line-rank record k) (item-line-rank k) k]) kvs)
+                              (sort-by (fn [[k _]] [(rank k) k]) kvs))))
+                         ;; an item's procs each above its own field, and racial
+                         ;; bonuses after its damage bonuses, as the game puts them
+                         ((fn [kvs]
+                            (if skill?
+                              kvs
+                              ;; an item's chance group is said by its procs
+                              ;; ("30% Chance of:") when there are any, not by
+                              ;; this field as well
+                              (->> (concat (for [[k v] kvs
+                                                 :when (not (and (= k "offensiveGlobalChance")
+                                                                 (empty? recursion-blocks)
+                                                                 (some #(= "offensiveGlobalChance" (first %)) *inline-procs*)))]
+                                             [[(rank k) 0 k] [k v]])
+                                           (for [[i [k base? lines]] (map-indexed vector (when (empty? recursion-blocks) *inline-procs*))]
+                                             [[(rank k) (if base? -1 1) (str i)] [::lines lines]])
+                                           ;; after the conversions, before the attributes
+                                           [[[(+ (item-line-rank "conversionInType2") 0.5) 0 ""] [::lines racial]]])
+                                   (sort-by first)
+                                   (map second))))))]
+             (if (= ::lines (first kv)) (second kv) (effect-kv->string record kv)))
 
            (for [sub-record (when-not (recursion-blocks :extras-only) sub-records)]
              (sub-record->string (cond-> sub-record
@@ -1807,14 +2121,21 @@
                    (indent (dbu/skill-name-from-record item-skill))]
 
                   ;; Include skill description
+                  ;; the game's colour codes ("^o") are markup, not text
                   (map indent
-                       (u/wrap-line 78 (dbu/skill-description-from-record item-skill)))
+                       (u/wrap-line 78 (some-> (dbu/skill-description-from-record item-skill)
+                                               (str/replace #"\^[a-zA-Z]" ""))))
 
                   ;; Add the actual effect summary
                   [""]
                   (indent-all
                        (binding [*skill-damage* (character-damage-bonuses)]
-                         (doall (effect-summary item-skill (conj recursion-blocks :item-skill)))))
+                         ;; an affix shows only what it does not roll, but the
+                         ;; skill it grants is shown whole: Insight on "of
+                         ;; Insight", Lightning Bolt -- the game lists every line
+                         (doall (effect-summary item-skill (-> recursion-blocks
+                                                               (disj :extras-only :affix)
+                                                               (conj :item-skill))))))
                   (indent-all (pet-abilities item-skill recursion-blocks))))))
 
            (when-not (recursion-blocks :buff-skill)
@@ -1823,9 +2144,11 @@
                                   (record "itemSkillLevel")
                                   (assoc "itemSkillLevel" (record "itemSkillLevel")))]
 
-                 (effect-summary buff-skill (conj recursion-blocks :buff-skill))))))
+                 (effect-summary buff-skill (-> recursion-blocks
+                                                (disj :extras-only :affix)
+                                                (conj :buff-skill)))))))
 
-          (remove nil?)))))))
+          (remove nil?))))))))
 
 (defn record-primary-attributes
   [record]
@@ -1851,6 +2174,8 @@
      (effect-kv->string record ["offensivePierceRatioMin" pierce-ratio]))
    (->> record
         (filter #(str/starts-with? (key %) "offensiveBase"))
+        ;; Fire, Cold, Lightning -- the game's order, not the record's
+        (sort-by (fn [[k _]] [(item-line-rank k) k]))
         (map #(effect-kv->string record %)))])
 
 (defn sum-skill-lines
@@ -1881,25 +2206,101 @@
                   l))
               sm))))))
 
+(defn- affix-with-skill-level
+  "`affix` carrying the level of the skill it grants. An affix names its own
+  equation, evaluated with the level of the item it is on: \"of Insight\"
+  is itemLevel/4+1, so on a level-75 gun Insight is level 19 (+69% Elemental
+  Damage in game), not the level its own requirement of 5 would give. An
+  affix with no equation takes the base item's level, as before."
+  [affix base-record item-skill-level]
+  (let [own (when (and (affix "itemSkillLevelEq") (base-record "itemLevel"))
+              (calc-item-skill-level (-> affix
+                                         (dissoc "levelRequirement")
+                                         (assoc "itemLevel" (base-record "itemLevel")))))
+        lvl (or own item-skill-level)]
+    (cond-> affix lvl (assoc "itemSkillLevel" lvl))))
+
+(defn- skill-bonuses-in-order
+  "An item's top-level `lines` with its skill bonuses where the game puts them,
+  after everything else: every \"+2 to Lethal Assault\", then every \"+1 to all
+  skills in Occultist\", then each skill modifier under its skill's name --
+  whether they came from the base or an affix."
+  [lines]
+  (let [plain (fn [l] (str/replace (str l) #"\u001b\[[0-9;]*m" ""))
+        indented? (fn [l] (and (string? l) (str/starts-with? l " ")))
+        n (count lines)]
+    (loop [i 0 rest [] skills [] masteries [] mods []]
+      (if (>= i n)
+        (concat rest skills masteries mods)
+        (let [l (nth lines i)
+              p (plain l)]
+          (cond
+            ;; "+1 to All Skills" too, after "+2 to Circle of Slaughter"
+            (re-matches #"[+-]\d+ to [Aa]ll [Ss]kills( in .+)?" p)
+            (recur (inc i) rest skills (conj masteries l) mods)
+
+            (re-matches #"[+-]\d+ to .+" p)
+            (recur (inc i) rest (conj skills l) masteries mods)
+
+            ;; a modifier: its skill's name, then its lines indented
+            (and (not (indented? l)) (not (str/blank? p)) (not (str/ends-with? p ":"))
+                 (< (inc i) n) (indented? (nth lines (inc i))))
+            (let [end (loop [j (inc i)] (if (and (< j n) (indented? (nth lines j))) (recur (inc j)) j))]
+              (recur end rest skills masteries (into mods (subvec (vec lines) i end))))
+
+            :else (recur (inc i) (conj rest l) skills masteries mods)))))))
+
+(defn granted-skills-last
+  "`summaries` flattened, with every granted skill moved to the end under one
+  \"Granted Skills\" heading, the way the game lists them: after all of the
+  item's own lines, the base's skill and an affix's together. Without this an
+  affix's \"+2 to Circle of Slaughter\" or a proc line came after the skills."
+  [summaries]
+  (let [lines (vec (flatten summaries))
+        n (count lines)
+        indented? (fn [l] (and (string? l) (str/starts-with? l " ")))
+        blank? (fn [l] (= "" l))]
+    (loop [i 0 others [] skills []]
+      (cond
+        (>= i n)
+        (let [others (skill-bonuses-in-order others)]
+          (if (empty? skills)
+            others
+            (concat others ["" "Granted Skills"] (butlast (mapcat #(concat % [""]) skills)))))
+
+        (and (blank? (nth lines i)) (< (inc i) n) (= "Granted Skills" (nth lines (inc i))))
+        (let [end (loop [j (+ i 2)]
+                    (cond (>= j n) j
+                          (indented? (nth lines j)) (recur (inc j))
+                          (and (blank? (nth lines j)) (< (inc j) n) (indented? (nth lines (inc j)))) (recur (inc j))
+                          :else j))]
+          (recur end others (conj skills (subvec lines (+ i 2) end))))
+
+        :else (recur (inc i) (conj others (nth lines i)) skills)))))
+
 (defn proc-lines
-  "The lines for display-record's :procs."
+  "The lines for display-record's :procs, as [field from-base? lines]: the field a
+  proc's line is placed by among the item's own -- the game puts \"30% Chance
+  of 23 Fire Damage\" directly above the item's own Fire Damage, and a chance
+  group by the first of its stats."
   [procs]
   (let [{global true single false} (group-by #(boolean (:global? %)) procs)]
     (concat
-     (for [{:keys [key record ranges chance]} single
+     (for [{:keys [key record ranges chance from-base?]} single
            :let [line (binding [*stat-ranges* ranges]
                         (effect-kv->string record [key (get record key)]))]
            :when line]
-       (if (str/includes? (str/replace (str line) #"\u001b\[[0-9;]*m" "") "Chance")
-         line
-         (str (percentage (u/maybe-int chance)) " Chance of " line)))
-     (apply concat
-            (for [[chance ps] (group-by :chance global)]
-              (cons (format "%s Chance of:" (percentage (u/maybe-int chance)))
-                    (for [{:keys [key record]} ps
-                          :let [record (into {} (remove (fn [[k _]] (str/ends-with? k "Chance")) record))]]
-                      (binding [*stat-ranges* nil]
-                        (effect-kv->string record [key (get record key)])))))))))
+       [key from-base? [(if (str/includes? (str/replace (str line) #"\u001b\[[0-9;]*m" "") "Chance")
+               line
+               (str (percentage (u/maybe-int chance)) " Chance of " line))]])
+     (for [[chance ps] (group-by :chance global)]
+       ["offensiveGlobalChance"
+        (:from-base? (first ps))
+        (cons (format "%s Chance of:" (percentage (u/maybe-int chance)))
+              (for [{:keys [key record]} (sort-by #(item-line-rank (:key %)) ps)
+                    :let [record (into {} (remove (fn [[k _]] (str/ends-with? k "Chance")) record))]]
+                (binding [*stat-ranges* nil]
+                  (effect-kv->string record [key (get record key)]))))]))))
 
 (defn item-summary
   [item]
@@ -1989,32 +2390,33 @@
 
       ;; Item effects
       ""
-      (sum-skill-lines
-       [(effect-summary (->> (dissoc base-record
+      (granted-skills-last
+       (sum-skill-lines
+       (binding [*affix-racial* (not-empty
+                                 (mapcat #(some-> (get item %) not-empty str dbu/record-by-name racial-lines)
+                                         [:prefix-name :suffix-name]))]
+       [(binding [*inline-procs* (doall (map (fn [[k b ls]] [k b (doall (flatten ls))]) (proc-lines (:procs shown))))]
+         (doall (effect-summary (->> (dissoc base-record
                                      "defensiveProtection"
                                      "offensivePhysicalMin"
                                      "offensivePierceRatioMin")
                              (filter (fn [[k v]]
                                        (not (and (string? k) (str/starts-with? k "offensiveBase")))))
-                             (into {})))
+                             (into {})))))
 
-        ;; "N% Chance of ..." lines: each from its own source, with its own range
-        (proc-lines (:procs shown))
+        ;; the "N% Chance of ..." lines -- each from its own source, with its
+        ;; own range -- go in among the item's own lines, where the game has them
 
         ;; An affix's stats are rolled into the item's own lines above, the way
         ;; the game runs them together; what is left to say for one is what does
         ;; not roll -- a granted skill, a skill modifier, a race it hunts.
         (when-let [prefix (dbu/record-by-name (:prefix-name item))]
-          (effect-summary (cond-> prefix
-                            item-skill-level
-                            (assoc "itemSkillLevel" item-skill-level))
+          (effect-summary (affix-with-skill-level prefix base-record item-skill-level)
                           #{:affix :extras-only}))
 
         (when-let [suffix (dbu/record-by-name (:suffix-name item))]
-          (effect-summary (cond-> suffix
-                            item-skill-level
-                            (assoc "itemSkillLevel" item-skill-level))
-                          #{:affix :extras-only}))])
+          (effect-summary (affix-with-skill-level suffix base-record item-skill-level)
+                          #{:affix :extras-only}))])))
 
       ;; What has been socketed into or applied to the item. These are separate
       ;; records with their own stats, and the game lists them under the item's

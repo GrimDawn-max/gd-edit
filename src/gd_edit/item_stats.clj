@@ -476,6 +476,9 @@
                  duration (assoc (str field "DurationMin") (double duration)))]
     {:key k
      :record record
+     ;; the game lists a base's proc above the plain line of the same stat,
+     ;; and an affix's below it
+     :from-base? (identical? (first src) (ffirst srcs))
      ;; one of several that share a single roll of the dice: the game puts
      ;; them under one "30% Chance of:" and gives them no ranges
      :global? (some-> (num-field (first src) (str field "Global")) pos? boolean)

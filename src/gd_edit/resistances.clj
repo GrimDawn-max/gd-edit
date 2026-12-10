@@ -549,6 +549,31 @@
                   {:record (dbu/record-by-name (:skill-name s)) :level (:level s)})
      :auras (for [[r level] (active-buffs character bonuses)] {:record r :level level})}))
 
+(declare collect)
+
+(defn pet-bonus-totals
+  "Sum `flds` across everything the character gives its pets: the rolled
+  Bonus to All Pets of each worn item, and the pet bonus record of every skill,
+  devotion, set and attachment counted for the character's own stats, at the
+  same level. TestRolls2's Revenant of Og'Napesh: Dracarris +144% Fire and
+  three devotion stars +135% All Damage make its 110-256 Physical and 95 Fire
+  the game's 259-602 and 360; three stars' +28% Health and its own +92% make
+  38930 Health."
+  [character flds]
+  (let [items (active-items character)
+        pet-bonus (requiring-resolve 'gd-edit.item-stats/pet-bonus)
+        gear (for [it items
+                   :let [v (:values (pet-bonus (dbu/record-by-name (:basename it)) it))]
+                   :when v]
+               {:values v})
+        others (for [[g srcs] (sources-for character items)
+                     :when (not= g :gear)
+                     src srcs
+                     :let [pb (some-> (:record src) (get "petBonusName") not-empty str dbu/record-by-name)]
+                     :when pb]
+                 (assoc src :record pb))]
+    (collect (concat gear others) flds)))
+
 (defn collect
   "Sum `flds` across one group of sources."
   [sources flds]
