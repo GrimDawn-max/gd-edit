@@ -1276,7 +1276,10 @@
   [record stem]
   ;; a stat in the record's chance group ("Global") is said once, under the
   ;; group's own line -- "33% Chance for one of the following:" -- not per stat
-  (when-not (some-> (lookup-and-resolve record (str stem "Global")) double pos?)
+  ;; A percentage bonus's flag is its damage type's: d021_relic's
+  ;; offensiveColdModifierChance is grouped by offensiveColdGlobal
+  (when-not (or (some-> (lookup-and-resolve record (str stem "Global")) double pos?)
+                (some-> (lookup-and-resolve record (str (str/replace stem #"Modifier$" "") "Global")) double pos?))
     (when-let [c (lookup-and-resolve record (str stem "Chance"))]
       (when (pos? (double c))
         (str (yellow (str (n->str c) "%")) " Chance of ")))))
@@ -1628,8 +1631,11 @@
 
      ;; "Stun target for 0.5 - 1 Seconds" when the stun is a range (Lightning
      ;; Bolt), "Stun target for 1 Second" when it is not
+     ;; to one decimal, a half rounded up: Hellbane Ammo's 0.75 reads "Stun
+     ;; target for 0.8 Seconds" (compa_hellbaneammo)
      (when (and (= k "offensiveStunMin") (number? v))
-       (let [mx (num "offensiveStunMax")]
+       (let [mx (num "offensiveStunMax")
+             v (/ (Math/round (* 10.0 (double v))) 10.0)]
          (if (and mx (> mx (double v)))
            (str (chance-prefix record "offensiveStun") "Stun target for " (yellow (str (n->str v) " - " (n->str mx))) " Seconds")
            (with-ranges (str (chance-prefix record "offensiveStun") "Stun target for " (yellow (n->str v)) (if (== 1.0 (double v)) " Second" " Seconds"))
@@ -1792,11 +1798,15 @@
          (when (number? v)
            (let [dur-k (str "offensiveSlow" t "DurationModifier")
                  dm (num dur-k)]
-             (with-ranges (str (fmt-val v true true) " " (game-noun mtag mfallback)
-                               (when (and dm (not (zero? dm)))
-                                 (str " with " (fmt-val dm true true) " Increased Duration")))
-               (rng (range-of k))
-               (when (and dm (not (zero? dm))) (rng (range-of dur-k))))))))
+             ;; with its chance, as the flat kind has: a pet bonus's "20% Chance
+             ;; of +825% Bleeding Damage" (d205_necklace), c014_gun1h's "30%
+             ;; Chance of +241% Frostburn Damage with +44% Increased Duration"
+             (str (chance-prefix record (str "offensiveSlow" t "Modifier"))
+                  (with-ranges (str (fmt-val v true true) " " (game-noun mtag mfallback)
+                                    (when (and dm (not (zero? dm)))
+                                      (str " with " (fmt-val dm true true) " Increased Duration")))
+                    (rng (range-of k))
+                    (when (and dm (not (zero? dm))) (rng (range-of dur-k)))))))))
      (when-let [[_ t] (re-matches #"offensiveSlow(\w+?)DurationModifier" k)]
        (when (and (dot-kinds t) (number? (num (str "offensiveSlow" t "Modifier"))))
          :skip))
