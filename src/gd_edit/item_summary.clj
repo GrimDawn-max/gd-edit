@@ -763,6 +763,8 @@
    "skillProjectileSpeedModifier" ["%s Increase in Projectile Speed" [:signed :percentage]]
    ;; DefenseBleedingDurationModifier: "+26% Bleeding Duration Reduction" (c030_medal)
    "defensiveBleedingDurationModifier" ["%s Bleeding Duration Reduction" [:signed :percentage]]
+   ;; DefenseCrowdControl: "24% Reduced Crowd Control Duration" (d322_head)
+   "defensiveCrowdControl" ["%s Reduced Crowd Control Duration" [:percentage]]
    ;; DefenseConvert: a pet bonus's "107% Reduced Mind Control Duration" (c026_focus)
    "defensiveConvert" ["%s Reduced Mind Control Duration" [:percentage]]
    "skillManaCost" ["%s Energy Cost"]
@@ -1547,12 +1549,15 @@
      (when (and *skill-modifier?* (= k "skillActiveDuration") (number? v) (neg? (double v)))
        :skip)
 
-     ;; a granted skill's armour is a bonus, signed like a modifier's: Golemborn
-     ;; "+200 Armor" (d001_feet), "+120 Armor" (c201_relic); the item's own
-     ;; armour is a property and is printed elsewhere
+     ;; armour a granted skill gives is a bonus, signed like a modifier's:
+     ;; Golemborn "+200 Armor" (d001_feet); so is a relic's or a component's
+     ;; own, "+120 Armor" (c201_relic, ItemArtifact), "+75 Armor" (Bloodied
+     ;; Crystal, ItemRelic). Every armour, weapon and jewellery class states
+     ;; its own plain, "812 Armor" -- 2,936 items in 21,662 tooltips
      (when (and (= k "defensiveProtection") (number? v) (pos? (double v)) (not *skill-modifier?*)
-                (re-find #"^Skill" (str (get record "Class"))))
-       (str (yellow (str "+" (n->str v))) " Armor"))
+                (or (re-find #"^Skill" (str (get record "Class")))
+                    (#{"ItemArtifact" "ItemRelic"} (str (get record "Class")))))
+       (with-ranges (str (yellow (str "+" (n->str v))) " Armor") (rng (range-of k))))
 
      ;; tagBonusManaAbs and tagBonusManaPercent, whole, a half rounded up as
      ;; the health ones are: Moment of Clarity "Restores 45 Energy"
@@ -1588,7 +1593,7 @@
      ;; a reduction that is negative is a weakness, and the game words it as
      ;; one: DefenseFreezeNegative "-10% Freeze Resistance" where a positive
      ;; value reads "Reduced Freeze Duration" (c118_medal's Curse of Frailty);
-     ;; likewise Entrapment, Petrify, Stun and Knockdown. Confusion and Fear
+     ;; likewise Entrapment, Petrify, Stun, Knockdown and Crowd Control. Confusion and Fear
      ;; have one tag either way: "-10% Confusion Resistance", "-10% Reduced Fear
      ;; Duration"
      (when-let [[tag fallback] ({"defensiveFreeze" ["DefenseFreezeNegative" "Freeze Resistance"]
@@ -1596,6 +1601,7 @@
                                  "defensivePetrify" ["DefensePetrifyNegative" "Petrify Resistance"]
                                  "defensiveStun" ["DefenseStunNegative" "Stun Resistance"]
                                  "defensiveKnockdown" ["DefenseKnockdownNegative" "Knockdown Resistance"]
+                                 "defensiveCrowdControl" ["DefenseCrowdControlNegative" "Crowd Control Resistance"]
                                  "defensiveConfusion" ["DefenseConfusion" "Confusion Resistance"]
                                  "defensiveFear" ["DefenseFear" "Reduced Fear Duration"]} k)]
        (when (and (number? v) (neg? (double v)))
