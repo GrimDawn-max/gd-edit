@@ -158,11 +158,15 @@
       str/trim))
 
 (defn- unwrap
-  "gd-edit wraps long text over several lines; the game keeps it as one."
+  "gd-edit wraps long text over several lines; the game keeps it as one. A
+  line is a continuation when it starts in lower case, or when it carries no
+  figure and follows a long line (\"...of the Shattered\" / \"Realm.\")."
   [lines]
   (reduce (fn [acc l]
             (let [prev (peek acc)]
-              (if (and prev (not (re-find #"[.!?:\"]$" prev)) (re-find #"^[a-z]" l))
+              (if (and prev (not (re-find #"[.!?:\"]$" prev))
+                       (or (re-find #"^[a-z]" l)
+                           (and (>= (count prev) 70) (not (re-find #"\d" l)) (re-find #"[.!?\"]$" l))))
                 (conj (pop acc) (str prev " " l))
                 (conj acc l))))
           [] lines))
@@ -176,7 +180,8 @@
   [["gd-edit adds the item level"          nil                                #"^Item Level: \d+$"]
    ["attack speed: game per second, gd-edit as a word" #"^[\d.]+ Attacks per Second$" #"^Speed: "]
    ["granted skill: game adds its chance or source to the name" #"^(.+) \((?:\d+% Chance .+|Granted by Item)\)$" nil]
-   ["set bonus headings"                   #"^\(\d+\) Set$"                 #"^\d+ pieces:$"]])
+   ["set bonus headings"                   #"^\(\d+\) Set$"                 #"^\d+ pieces:$"]
+   ["gd-edit adds the pieces worn to the set's name" nil                     #"^.+ \(\d+ pieces\)$"]])
 
 (defn- kind-of [side l]
   (some (fn [[k g m]] (when-let [re (if (= side :game) g m)] (when (re-find re l) k))) presentation))

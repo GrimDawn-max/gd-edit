@@ -45,7 +45,17 @@
             "  (Dracarris's Hellspawn: +180% Fire, 1250 Fire Retaliation)"
             "a running granted buff's damage no longer counts its own bonus"
             "  twice (Void Weapons 116-465 Chaos, as in game)"
-            "a skill modifier's Summon Limit and Duration are signed: +1, +120"]}
+            "a skill modifier's Summon Limit and Duration are signed: +1, +120"
+            "a stack shows its count after the name: Aether Crystal (500)"
+            "elixirs, oils and tinctures show what they do"
+            "two-handed axes, maces and swords show their Required Physique"
+            "a set's conversions and all its skill modifiers are shown"
+            "  (Armorum Excrementis, the Infernal Champion's Judgment)"
+            "an affix's modifier of a summon is shown (Conduit of"
+            "  Destructive Whispers' Mortar Trap, 2908-6979 Chaos)"
+            "Burn Duration, Radius and Target Area worded as in game;"
+            "  quest items no longer show crafting bonuses or a level"
+            "no more empty Bonus to All Pets headings"]}
    {:version "0.2.596"
     :items ["make-char characters can fight every Celestial boss, the Temple of"
             "  N'erf's included -- the character a build is made from now carries"

@@ -47,7 +47,11 @@
   [base-record]
   (let [class (base-record "Class")]
     (u/swallow-exceptions
-      (str/lower-case (subs class (inc (str/last-index-of class "_")))))))
+      (let [sub (str/lower-case (subs class (inc (str/last-index-of class "_"))))]
+        ;; a two-handed axe, mace or sword is costed as "melee2h": the cost
+        ;; records have melee2hStrengthEquation and no axe2h/mace2h/sword2h one,
+        ;; and the game asks 372 and 592 Physique of TestRolls2's two-handers
+        (if (re-find #"^(axe|mace|sword)2h$" sub) "melee2h" sub)))))
 
 (defn record-class-display-name
   [class]
@@ -484,6 +488,11 @@
   (cond
     (= k "defensivePoisonDuration")
     "Poison"
+    ;; a duration reduction is named for the damage over time it shortens:
+    ;; defensiveFireDuration reads "30% Reduction in Burn Duration" in game
+    (and (= (first components) :defensive) (= (last components) :duration))
+    (or (some-> (effect-by-components (vec (concat [:slow] (butlast (rest components))))) :name)
+        (:name effect))
     :else
     (:name effect)))
 
@@ -517,7 +526,7 @@
 
                                            (and (= (first components) :defensive)
                                                 (= (last components) :duration))
-                                           ["%s Reduction in %s Duration"  [:signed :percentage]]
+                                           ["%s Reduction in %s Duration"  [:percentage]]
 
                                            ;; Things marked as "defensive" describe resistance
                                            (= (first components) :defensive)
@@ -618,6 +627,8 @@
    ;; noticed on set bonuses, but it affects any item carrying the field.
    "characterManaModifier" ["%s Energy" [:signed :percentage]]
    "characterLifeRegen" ["%s Health Regenerated per second" [:signed]]
+   ;; Brawler's Exhaustion: "Healing Effects Increased by -80%"
+   "characterHealIncreasePercent" ["Healing Effects Increased by %s" [:percentage]]
    "characterLifeRegenModifier" ["Increases Health Regeneration by %s" [:percentage]]
    "characterMana" ["%s Energy" [:signed]]
    "characterManaRegen" ["%s Energy Regenerated per second" [:signed]]
@@ -1289,7 +1300,14 @@
          (case k
            "skillTargetRadius"
            (str (yellow (one v))
-                (if (re-find #"Lightning" (str (get record "Class"))) " Meter Target Area" " Meter Radius"))
+                ;; struck at a spot: Lightning Bolt (Skill_AttackRadiusLightning) and
+                ;; Blazing Eruption (Skill_AttackWeaponRadius) say "Target Area"; a
+                ;; buff that strikes around the bearer does not -- Call Forth the
+                ;; Inferno (Skill_BuffAttackRadiusLightning) reads "8 Meter Radius"
+                (if (re-find #"^Skill_Attack.*(Lightning|WeaponRadius)" (str (get record "Class")))
+                  " Meter Target Area" " Meter Radius"))
+           ;; Call Forth the Inferno: "0.5 Second Interval" after its radius
+           "skillTargetInterval" (str (yellow (n->str v)) " Second Interval")
            "projectileLaunchNumber" (str (yellow (n->str v)) " Projectile(s)")
            "skillChanceWeight" (str (yellow (str (n->str v) "%")) " Chance to be Used")
            "skillTargetAngle" (str (yellow (n->str v)) " Degree Attack Arc")
@@ -1297,7 +1315,10 @@
            ;; Og'Napesh); a modifier's "+1 Summon Limit" is
            "petLimit" :skip
            ;; one target is every skill's default, and the game says nothing
-           "skillTargetNumber" (if (> (double v) 1.0) (str (yellow (n->str v)) " Target Maximum") :skip)
+           ;; nor for a buff's strikes (Call Forth the Inferno's 5 is not shown)
+           "skillTargetNumber" (if (and (> (double v) 1.0)
+                                        (not (re-find #"^Skill_Buff" (str (get record "Class")))))
+                                 (str (yellow (n->str v)) " Target Maximum") :skip)
            nil)))
 
      ;; Elemental Seal: "33% Chance for one of the following:", then the
@@ -1703,7 +1724,12 @@
   (for [{:keys [name modifier]} (skill-modifiers record)
         :let [lines (->> (binding [*skill-modifier?* true
                                    *skill-damage* (character-damage-bonuses)]
-                           (doall (flatten (effect-summary modifier (conj recursion-blocks :skill-mods)))))
+                           ;; an affix's modifier is said in full: "extras only" is
+                           ;; for the affix's own rolled lines, not the skill it
+                           ;; changes (Conduit of Destructive Whispers' Mortar Trap)
+                           (doall (flatten (effect-summary modifier (-> recursion-blocks
+                                                                        (disj :extras-only :affix)
+                                                                        (conj :skill-mods))))))
                          ;; a modifier we have no phrasing for yields nothing
                          ;; rather than the word "null" under a skill name
                          (remove #(str/blank? (str %))))]
@@ -1838,7 +1864,7 @@
      ({"skillManaCost" 0 "skillCooldownTime" 1 "cooldownTime" 1 "skillActiveDuration" 2
        "projectileLaunchNumber" 3 "skillProjectileNumber" 3
        "projectilePiercingChance" 4 "piercingProjectile" 4
-       "skillTargetRadius" 5 "projectileExplosionRadius" 5 "skillTargetAngle" 5.1 "skillTargetNumber" 5.2
+       "skillTargetRadius" 5 "projectileExplosionRadius" 5 "skillTargetAngle" 5.1 "skillTargetNumber" 5.2 "skillTargetInterval" 5.25
        "projectileFragmentsLaunchNumberMin" 5.3 "waveDistance" 5.4
        "skillChanceWeight" 6 "retaliationDamagePct" 7 "weaponDamagePct" 7
        "offensiveGlobalChance" 8 "offensiveDamageMultModifier" 11
@@ -1945,7 +1971,15 @@
   -- gating name1 on level1 alone would render the other two as \"+3 to null\"."
   (merge
    {"itemSkillLevel"            ["itemSkillName"]
-    "itemSkillModifierControl"  ["modifierSkillName1" "modifiedSkillName1"]}
+    ;; a conversion's types are plain names; its percentage says when it
+    ;; applies (Armorum Excrementis converts Physical and Fire to Acid at 3)
+    "conversionPercentage"      ["conversionInType" "conversionOutType"]
+    "conversionPercentage2"     ["conversionInType2" "conversionOutType2"]
+    ;; every modifier pair, not just the first: the Infernal Champion's four
+    ;; pieces change Blackwater Cocktail (1) and Judgment (2), both shown in game
+    "itemSkillModifierControl"  (vec (for [i (range 1 9)
+                                           k ["modifierSkillName" "modifiedSkillName"]]
+                                       (str k i)))}
    (into {} (for [i (range 1 9)]
               [(str "augmentSkillLevel" i) [(str "augmentSkillName" i)]]))
    (into {} (for [i (range 1 9)]
@@ -2134,8 +2168,10 @@
                                              (cond-> (dbu/record-by-name (record "petBonusName"))
                                                (record "itemSkillLevel")
                                                (assoc "itemSkillLevel" (record "itemSkillLevel"))))]
-               (concat
-                ["" "Bonus to All Pets"]
+               ;; nothing to say, no heading: a set tier or a component's
+               ;; granted skill used to print an empty "Bonus to All Pets"
+               ((fn [lines] (when (some #(not (str/blank? (str %))) (flatten lines))
+                              (concat ["" "Bonus to All Pets"] lines)))
                 ;; A pet bonus rolls from the item's seed, so at the top level
                 ;; the rolled values and their ranges are used. Deeper down the
                 ;; record belongs to a granted skill rather than the item, and
@@ -2345,7 +2381,12 @@
 (defn item-summary
   [item]
 
-  (let [;; Show what the item actually rolled rather than its unrolled base
+  (let [;; a quest item has no use for affixes, and the game shows none: a
+        ;; waystone carrying a crafting bonus reads only its name and text
+        item (cond-> item
+               (= "QuestItem" (some-> (dbu/record-by-name (:basename item)) (get "Class")))
+               (assoc :prefix-name "" :suffix-name "" :modifier-name ""))
+        ;; Show what the item actually rolled rather than its unrolled base
         ;; values. Falls back to the plain record when the stat engine is
         ;; unavailable, so the summary always renders.
         shown (-> (dbu/record-by-name (:basename item))
@@ -2370,7 +2411,10 @@
     (doall
      (->>
      [;; Name of item
-      (yellow (dbu/item-name item))
+      ;; a stack says how many: "Aether Crystal (500)", "Eldritch Essence (6)"
+      (yellow (str (dbu/item-name item)
+                   (when (some-> (:stack-count item) long (> 1))
+                     (format " (%d)" (long (:stack-count item))))))
 
       ;; Bound to the character, which the game says directly under the name.
       ;; Nothing records it: applying an augment or an illusion is what binds an
@@ -2450,6 +2494,12 @@
         ;; An affix's stats are rolled into the item's own lines above, the way
         ;; the game runs them together; what is left to say for one is what does
         ;; not roll -- a granted skill, a skill modifier, a race it hunts.
+        ;; an elixir, oil or tincture says what drinking it does: the skill it
+        ;; casts, "900 Second Duration" first, as the game lists it
+        (when (str/starts-with? (str (base-record "Class")) "OneShot")
+          (when-let [sk (some-> (base-record "skillName") not-empty dbu/record-by-name)]
+            (effect-summary sk #{:item-skill})))
+
         (when-let [prefix (dbu/record-by-name (:prefix-name item))]
           (effect-summary (affix-with-skill-level prefix base-record item-skill-level)
                           #{:affix :extras-only}))
