@@ -231,29 +231,88 @@
 (def ^:private retaliation-types
   ["Physical" "Pierce" "Fire" "Cold" "Lightning" "Poison" "Life" "Aether" "Chaos" "Elemental"])
 
-(defn- retaliation-range
-  "[low high] of the character's retaliation damage, the figure a skill that
-  adds retaliation to an attack takes its share of: \"80% of Retaliation
-  Damage added to Attack (3517 - 3517)\". Every source's flat retaliation --
-  a source without a Max is a fixed amount -- raised by All Retaliation Damage
-  and the type's own bonus; attributes play no part. Measured on the TestRolls
-  character: 1,107 fire and 50 acid at +280% make 4,396, and the game's 3517,
-  1231 and 879 are 80, 28 and 20% of it."
+(defn- collect-weighted
+  "`fields` of one source, a bonus the source has only a chance of
+  (<field>Chance) counted at that chance -- what a granted skill's tooltip
+  counts. Stormcaller's Pact's +450% Lightning comes at 33% and Tempest's +250%
+  at 30%: TestFocus's granted skills state their Lightning at +2224 (2549 - 450
+  x 0.67 - 250 x 0.7), its Lightning Damage 853 where counting both in full
+  gives 931; Callagadra's Visage's \"20% Chance of +344% to All Retaliation
+  Damage\" makes TestTwoHand's 4% of Retaliation 352, at +656%. (The sheet
+  leaves them out altogether: Lightning Modifier +2559%, Retaliation +587%.)"
+  [source fields]
+  (let [m (res/collect [source] fields)]
+    (reduce-kv (fn [acc f v]
+                 (let [cf (str f "Chance")
+                       c (get (res/collect [source] [cf]) cf)]
+                   (assoc acc f (if (and c (< 0.0 (double c) 100.0))
+                                  (* (double v) (/ (double c) 100.0))
+                                  v))))
+               {} m)))
+
+(defn- chance-weighted-totals
+  "`fields` summed over the character's sources by collect-weighted."
+  [character fields]
+  (apply merge-with + {}
+         (for [[_ sources] (res/stat-sources character)
+               s sources]
+           (collect-weighted s fields))))
+
+(defn- retaliation-parts
+  "type -> [low high factor]: each type's flat retaliation over every source --
+  a source without a Max is a fixed amount -- and what it is raised by, All
+  Retaliation Damage and the type's own bonus; attributes play no part."
   [character]
   (let [fields (vec (concat (for [t retaliation-types, e ["Min" "Max" "Modifier"]] (str "retaliation" t e))
                             ["retaliationTotalDamageModifier"]))
         per-source (for [[_ sources] (res/stat-sources character), s sources]
-                     (res/collect [s] fields))
+                     (collect-weighted s fields))
         total (apply merge-with + {} per-source)
-        all (double (get total "retaliationTotalDamageModifier" 0.0))
-        ends (for [t retaliation-types
-                   :let [k (+ 1.0 (/ (+ all (double (get total (str "retaliation" t "Modifier") 0.0))) 100.0))
-                         lo (reduce + 0.0 (keep #(get % (str "retaliation" t "Min")) per-source))
-                         hi (reduce + 0.0 (keep #(or (get % (str "retaliation" t "Max"))
-                                                    (get % (str "retaliation" t "Min")))
-                                                per-source))]]
-               [(* lo k) (* hi k)])]
-    [(reduce + 0.0 (map first ends)) (reduce + 0.0 (map second ends))]))
+        all (double (get total "retaliationTotalDamageModifier" 0.0))]
+    (into {} (for [t retaliation-types]
+               [t [(reduce + 0.0 (keep #(get % (str "retaliation" t "Min")) per-source))
+                   (reduce + 0.0 (keep #(or (get % (str "retaliation" t "Max"))
+                                            (get % (str "retaliation" t "Min")))
+                                       per-source))
+                   (+ 1.0 (/ (+ all (double (get total (str "retaliation" t "Modifier") 0.0))) 100.0))]]))))
+
+(defn- convert
+  "{type amount} with `conv` (type -> {out-type fraction}) applied."
+  [amounts conv]
+  (reduce-kv (fn [m t x]
+               (let [outs (get conv t)
+                     moved (reduce + 0.0 (vals outs))]
+                 (reduce-kv (fn [m o f] (update m o (fnil + 0.0) (* x f)))
+                            (update m t (fnil + 0.0) (* x (- 1.0 moved)))
+                            (or outs {}))))
+             {} amounts))
+
+(defn retaliation-range
+  "[low high] of the character's retaliation damage, the figure a skill that
+  adds retaliation to an attack takes its share of: \"80% of Retaliation
+  Damage added to Attack (3517 - 3517)\". Measured on the TestRolls
+  character: 1,107 fire and 50 acid at +280% make 4,396, and the game's 3517,
+  1231 and 879 are 80, 28 and 20% of it.
+
+  `parts` is {:parts retaliation-parts :conversions {type {out fraction}}}.
+  The character's damage conversions convert its retaliation too, and what
+  moves is raised by the bonus of the type it becomes: TestLow64's 28.4%
+  Physical to Fire puts 97 of its 341 Physical Retaliation at the +747% of
+  Fire, not the +787% of Physical, and its 4% reads 761 - 786 as in game
+  (sheet: Fire 16862 - 17480, Physical 2167). So does a skill's own
+  conversion, `skill-conv` [from to pct], on top: Righteous Fervor's modifier
+  on Blacksteel Gauntlets (100% Fire to Physical) states TestRetal's 4% as
+  6111 - 6632, its Fire Retaliation at the +1836% of Physical, not the +1576%
+  of Fire -- the 6071 - 6592 of every other 4% on that character."
+  [{:keys [parts conversions]} & [[from to pct]]]
+  (let [skill (when (and (string? from) (string? to) (number? pct) (contains? parts to))
+                {from {to (/ (double pct) 100.0)}})
+        end (fn [i] (let [amounts (-> (into {} (for [[t v] parts] [t (nth v i)]))
+                                      (convert conversions)
+                                      (cond-> skill (convert skill)))]
+                      (reduce + 0.0 (for [[t x] amounts]
+                                      (* x (nth (get parts t [0 0 1.0]) 2))))))]
+    [(end 0) (end 1)]))
 
 (defn- retaliation-factors
   "type -> what a skill's flat retaliation of that type is multiplied by: All
@@ -263,23 +322,25 @@
   [character]
   (let [fields (vec (concat (for [t retaliation-types] (str "retaliation" t "Modifier"))
                             ["retaliationTotalDamageModifier"]))
-        total (apply merge-with + {} (for [[_ sources] (res/stat-sources character)]
-                                       (res/collect sources fields)))
+        total (chance-weighted-totals character fields)
         all (double (get total "retaliationTotalDamageModifier" 0.0))]
     (into {} (for [t retaliation-types]
                [t (+ 1.0 (/ (+ all (double (get total (str "retaliation" t "Modifier") 0.0))) 100.0))]))))
+
+(declare conversions)
 
 (defn damage-bonuses
   "{:totals {field pct} :cunning c :spirit s :retaliation [lo hi]} for
   `character`: what a granted skill's damage is raised by. See the note above."
   [character]
-  (let [st (compute character)]
-    {:totals (apply merge-with + {}
-                    (for [[_ sources] (res/stat-sources character)]
-                      (res/collect sources damage-bonus-fields)))
+  (let [st (compute character)
+        parts {:parts (retaliation-parts character)
+               :conversions (conversions character)}]
+    {:totals (chance-weighted-totals character damage-bonus-fields)
      :cunning (double (get-in st [:exact :cunning]))
      :spirit (double (get-in st [:exact :spirit]))
-     :retaliation (retaliation-range character)
+     :retaliation (retaliation-range parts)
+     :retaliation-parts parts
      :retaliation-factors (retaliation-factors character)
      ;; skills already in :totals: one of them stating its own damage must not
      ;; add its own bonus again
@@ -305,41 +366,67 @@
     {:life (double (get t "characterLifeModifier" 0.0))
      :energy (double (get t "characterManaModifier" 0.0))}))
 
+(defn skill-damage-parts
+  "skill-damage-factor in its parts: {:pct p :attr a :div d :third? bool} --
+  the percentage bonus, the attribute and what it is divided by, and whether
+  the figure is a third (Elemental). Nil for a type no measured rule covers."
+  [bonuses own t dot?]
+  (let [magical #{"Fire" "Cold" "Lightning" "Poison" "Life" "Aether" "Chaos" "Elemental"}
+        elemental #{"Fire" "Cold" "Lightning"}
+        [fields attr div]
+        (if dot?
+          (cond
+            (#{"Physical" "Bleeding"} t) [[(str "offensiveSlow" t "Modifier")] (:cunning bonuses) 215.0]
+            (#{"Fire" "Cold" "Lightning" "Poison" "Life"} t) [[(str "offensiveSlow" t "Modifier")] (:spirit bonuses) 200.0])
+          (cond
+            (#{"Physical" "Pierce"} t) [[(str "offensive" t "Modifier")] (:cunning bonuses) 245.0]
+            (magical t) [(cond-> [(str "offensive" t "Modifier")]
+                           (elemental t) (conj "offensiveElementalModifier"))
+                         (:spirit bonuses) 215.0]))]
+    (when fields
+      (let [fields (cond-> (conj fields "offensiveTotalDamageModifier")
+                     ;; Elemental is stated as its lightning third -- see below
+                     (and (= t "Elemental") (not dot?)) (conj "offensiveLightningModifier"))
+            from (fn [get-f] (reduce + 0.0 (for [f fields :let [v (get-f f)] :when (number? v)] (double v))))]
+        {:pct (+ (from #(get (:totals bonuses) %)) (from own))
+         :attr (double (or attr 0.0))
+         :div div
+         ;; The game states Elemental damage as a third of the scaled value --
+         ;; one of the three parts it splits into, not their sum. Measured on
+         ;; the Dawnshard Grip's modifiers (100 and 40 Elemental) on
+         ;; TestSkillDmg in four states: bagged, worn, Spirit lowered by 312,
+         ;; and +50% Lightning added -- 216/86, 246/98, 198/79, 214/86, every
+         ;; one exact. The third is the lightning one: Lightning% counts, Fire%
+         ;; (287) and Cold% (39) do not.
+         :third? (and (= t "Elemental") (not dot?))}))))
+
 (defn skill-damage-factor
   "What a skill's damage of type `t` (as named in its field: \"Fire\",
   \"Life\", \"Bleeding\"...) is multiplied by for the character `bonuses`
   describes, `dot?` for damage over time. `own` reads a field of the skill
   record (resolved at the skill's level): its own bonuses to the type count too. Nil for a type no measured rule covers."
   [bonuses own t dot?]
-  (let [magical #{"Fire" "Cold" "Lightning" "Poison" "Life" "Aether" "Chaos" "Elemental"}
-        elemental #{"Fire" "Cold" "Lightning"}
-        [fields attr]
-        (if dot?
-          (cond
-            (#{"Physical" "Bleeding"} t) [[(str "offensiveSlow" t "Modifier")] (/ (:cunning bonuses) 215.0)]
-            (#{"Fire" "Cold" "Lightning" "Poison" "Life"} t) [[(str "offensiveSlow" t "Modifier")] (/ (:spirit bonuses) 200.0)])
-          (cond
-            (#{"Physical" "Pierce"} t) [[(str "offensive" t "Modifier")] (/ (:cunning bonuses) 245.0)]
-            (magical t) [(cond-> [(str "offensive" t "Modifier")]
-                           (elemental t) (conj "offensiveElementalModifier"))
-                         (/ (:spirit bonuses) 215.0)]))]
-    (when fields
-      (let [fields (cond-> (conj fields "offensiveTotalDamageModifier")
-                     ;; Elemental is stated as its lightning third -- see below
-                     (and (= t "Elemental") (not dot?)) (conj "offensiveLightningModifier"))
-            from (fn [get-f] (reduce + 0.0 (for [f fields :let [v (get-f f)] :when (number? v)] (double v))))
-            pct (+ (from #(get (:totals bonuses) %)) (from own))
-            factor (+ 1.0 (/ pct 100.0) attr)]
-        ;; The game states Elemental damage as a third of the scaled value --
-        ;; one of the three parts it splits into, not their sum. Measured on
-        ;; the Dawnshard Grip's modifiers (100 and 40 Elemental) on
-        ;; TestSkillDmg in four states: bagged, worn, Spirit lowered by 312,
-        ;; and +50% Lightning added -- 216/86, 246/98, 198/79, 214/86, every
-        ;; one exact. The third is the lightning one: Lightning% counts, Fire%
-        ;; (287) and Cold% (39) do not.
-        (if (and (= t "Elemental") (not dot?))
-          (/ factor 3.0)
-          factor)))))
+  (when-let [{:keys [pct attr div third?]} (skill-damage-parts bonuses own t dot?)]
+    (let [factor (+ 1.0 (/ pct 100.0) (/ attr div))]
+      (if third? (/ factor 3.0) factor))))
+
+(defn skill-damage
+  "`v` of type `t` raised as skill-damage-factor says, unrounded, in the
+  game's own order and precision -- combatformulas.dbr's
+  physicalDamageEquation, v x (Cunning/245 + 1), and then the percentage
+  bonus, v x pct/100, added, each step in single precision. The order only
+  shows where a figure lands on a half: TestFocus's Internal Trauma (150 a
+  second, +139%, Cunning 447.2) is 670.5 and reads 671, TestRetal's
+  Tremor (448 Physical, +1391%, Cunning 1326.62) 9105.499 and reads 9105,
+  TestArcane's Vitality (150, +473%, Spirit 1083.6) 1615.5 and reads 1616;
+  1 + pct + attribute in double precision misses one of the three either way."
+  [bonuses own t dot? v]
+  (when-let [{:keys [pct attr div third?]} (skill-damage-parts bonuses own t dot?)]
+    (let [v (f32 v)
+          base (f32 (* v (f32 (+ 1.0 (f32 (/ (f32 attr) div))))))
+          bonus (f32 (* v (f32 (/ (f32 pct) 100.0))))
+          x (f32 (+ base bonus))]
+      (if third? (/ x 3.0) x))))
 
 ;; ---------------------------------------------------------------------------
 ;; Weapon damage: the "(lo - hi)" of a granted skill's "500% Main Hand Damage"

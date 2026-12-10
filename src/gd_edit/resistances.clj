@@ -366,12 +366,18 @@
         k [:basename :relic-name :augment-name]
         :let [rec (some-> (get it k) not-empty str dbu/record-by-name)
               skill (some-> rec (get "itemSkillName") not-empty str)
-              sr (some-> skill dbu/record-by-name)]
-        :when (and sr (contains? granted-skill-classes (str (get sr "Class"))))]
+              sr (some-> skill dbu/record-by-name)
+              ;; and, like a player's own aura, the buff record it names:
+              ;; Eye of the Storm's Stormcaller Aura holds its +150% Cold and
+              ;; Lightning on relic_stormcalleraura_buff, and TestFocus's sheet
+              ;; reads Cold +1939% only with them (1789 without)
+              buff (some-> sr (get "buffSkillName") not-empty str dbu/record-by-name)]
+        :when (and sr (contains? granted-skill-classes (str (get sr "Class"))))
+        r (remove nil? [sr (when-not (str/includes? (str (get buff "Class")) "Debuf") buff)])]
     ;; the item names the level it grants the skill at: Colossal Grasp's
     ;; itemSkillLevelEq is "2", and its Colossal Might is +60% Physical in game,
     ;; the level-2 value, not the 35 of level 1
-    [sr (let [eq (get rec "itemSkillLevelEq")
+    [r (let [eq (get rec "itemSkillLevelEq")
               n (cond (number? eq) eq
                       (string? eq) (or (try (Double/parseDouble (str/trim eq)) (catch Exception _ nil))
                                        (try ((requiring-resolve 'gd-edit.equation-eval/evaluate)
@@ -395,7 +401,11 @@
                                           (= "Skill_Passive" (str (get (dbu/record-by-name (:skill-name s)) "Class")))))]
                        (str/lower-case (str (:skill-name s)))))]
     (for [it items
-          :let [rec (some-> (:basename it) not-empty str dbu/record-by-name)]
+          ;; an ascended mastery affix names one too: TestTwoHand's shoulders
+          ;; and gloves each give Presence of Virtue +30% to All Retaliation
+          ;; Damage (a302a), and the sheet's +587% is 60 short without them
+          k [:basename :ascended-name]
+          :let [rec (some-> (get it k) not-empty str dbu/record-by-name)]
           :when rec
           i (range 1 8)
           :let [target (some-> (get rec (str "modifiedSkillName" i)) not-empty str str/lower-case)

@@ -8,6 +8,7 @@
             [gd-edit.utils :as u]
             [gd-edit.globals :as globals]
             [gd-edit.character-stats :as character-stats]
+            [gd-edit.resistances :as res]
             [taoensso.timbre :as log]
             [clojure.pprint :refer [pprint]]
             [clojure.set :as set]
@@ -202,28 +203,99 @@
              (remove #(or (nil? (second %)) (<= (second %) 0)))
              (into {}))))))
 
+(def ^:dynamic *character*
+  "The character whose bonuses a skill's damage is stated for, when it is not
+  the loaded one -- the character sheet binds the character it draws."
+  nil)
+
+(def ^:private requirement-attributes
+  "A requirement's name in the cost equations, its field in the reduction
+  fields, its word in the tooltip and its attribute in character-stats."
+  [["strength" "Strength" "Physique" :physique]
+   ["dexterity" "Dexterity" "Cunning" :cunning]
+   ["intelligence" "Intelligence" "Spirit" :spirit]])
+
+(defn- requirement-reduction-kinds
+  "Which character<Kind><Attribute>ReqReduction fields reach an item of
+  `class`, besides characterGlobalReqReduction, which reaches every item.
+  The kinds are the game's own words for them (tagChar<Kind>...ReqReduction):
+  Armor, Jewelry, Melee Weapons, Ranged Weapons (Hunting), Staff Weapons,
+  Shields, Two-Handed Weapons and all Weapons. Measured on the game's
+  tooltips: TestNight's -14% Physique for Armor on chest armour and pants,
+  TestInquis's -10% Cunning for Ranged Weapons on pistols and crossbows,
+  TestLow30's -10% Physique for Shields on shields, and TestLow64's -10% Spirit
+  for all Weapons on caster off-hands, daggers, scepters and swords (but not
+  20% with its -10% for Jewelry: an off-hand is a weapon, not jewellery).
+  Staff and Two-Handed Weapons follow the words."
+  [class]
+  (let [class (str class)
+        two-handed? (re-find #"2h$" class)]
+    (cond
+      (str/starts-with? class "ArmorProtective_") ["Armor"]
+      (str/starts-with? class "ArmorJewelry_") ["Jewelry"]
+      (= class "WeaponArmor_Shield") ["Shield"]
+      (= class "WeaponArmor_Offhand") ["Weapon"]
+      (str/starts-with? class "WeaponMelee_") (cond-> ["Melee" "Weapon"] two-handed? (conj "Weapon2H"))
+      (str/starts-with? class "WeaponHunting_") (cond-> ["Hunting" "Weapon"] two-handed? (conj "Weapon2H"))
+      (str/starts-with? class "WeaponMagical_") ["Staff" "Weapon" "Weapon2H"]
+      :else [])))
+
+(def ^:private requirement-reduction-cache (atom [nil nil]))
+
+(defn- character-requirement-reductions
+  "{:attributes {:physique x ...} :reductions {field pct}} for the loaded
+  character -- its untruncated attributes and the requirement reductions it
+  carries -- worked out once per character; nil with none loaded."
+  []
+  (let [ch (or *character* @globals/character)]
+    (when (seq (:equipment ch))
+      (let [[k v] @requirement-reduction-cache]
+        (if (identical? k ch)
+          v
+          (let [fields (vec (cons "characterGlobalReqReduction"
+                                  (for [kind ["Armor" "Jewelry" "Melee" "Hunting" "Staff" "Shield" "Weapon2H" "Weapon"]
+                                        [_ attr] requirement-attributes]
+                                    (str "character" kind attr "ReqReduction"))))
+                v (try {:attributes (:exact (character-stats/compute ch))
+                        :reductions (apply merge-with + {}
+                                           (for [[_ sources] (res/stat-sources ch)]
+                                             (res/collect sources fields)))}
+                       (catch Throwable _ nil))]
+            (reset! requirement-reduction-cache [ch v])
+            v))))))
+
 (defn record-cost
+  "The item's attribute requirements as the game states them for the loaded
+  character: \"Required Physique: 484\".
+
+  A requirement the character's reductions lower is stated lowered, with the
+  full figure and the reduction beside it -- but only when the character falls
+  short of the full figure. TestNight (Physique 1032, -14% Physique for Armor)
+  sees \"Required Physique: 890 [ 1035 - 14% Reduction]\" on the 92 chest
+  armour and pants asking 1035, and a plain \"Required Physique: 927\" on
+  armour it meets anyway; the game's MeetsRequirementWithReduction and
+  FailsRequirementWithReduction. The lowered figure is the stated one less the
+  percentage, rounded: TestInquis's -10% Cunning for Ranged Weapons (Cunning
+  191) reads 399 for 443, 177 for 197, 245 for 272 and 185 for 205 on 638 guns
+  -- the exact 442.6 less 10% would be 398. The percentages of every source
+  add up."
   [record & [att-count]]
-  (letfn [(cost [record cost-record]
-            (when-let [subtype (record-class-subtype record)]
-              (let [;; Only the three attribute requirements are ever displayed. The
-                    ;; sibling "cost" equation is priced in gold and unused, and on
-                    ;; some records it refers to variables we do not supply --
-                    ;; itemcostformulas_epic.dbr's shieldCostEquation wants
-                    ;; damageAvgBase and shieldBlockChance -- which evaluated to nil
-                    ;; and took the whole item summary down with it.
-                    requirements (record-requirements record att-count)]
-
-                [(when-let [strength-req (requirements "strength")]
-                   (format "Required Physique: %s" (number strength-req)))
-                 (when-let [dexterity-req (requirements "dexterity")]
-                   (format "Required Cunning: %s" (number dexterity-req)))
-                 (when-let [spirit-req (requirements "intelligence")]
-                   (format "Required Spirit: %s" (number spirit-req)))])))]
-
-    (->> (let [cost-record (or (dbu/record-by-name (record "itemCostName"))
-                               (dbu/record-by-name "records/game/itemcostformulas.dbr"))]
-           (cost record cost-record))
+  (let [requirements (or (record-requirements record att-count) {})
+        {:keys [attributes reductions]} (character-requirement-reductions)
+        kinds (requirement-reduction-kinds (get record "Class"))]
+    (->> (for [[eq-name field word attr] requirement-attributes
+               :let [req (requirements eq-name)]
+               :when req
+               :let [pct (+ (double (get reductions "characterGlobalReqReduction" 0.0))
+                            (reduce + 0.0 (for [kind kinds]
+                                            (double (get reductions (str "character" kind field "ReqReduction") 0.0)))))
+                     have (get attributes attr)]]
+           (let [req (long req)]
+             (if (and have (pos? pct) (< (double have) req))
+               (format "Required %s: %s [ %s - %s%% Reduction]" word
+                       (number (Math/round (* req (- 1.0 (/ pct 100.0)))))
+                       req (Math/round pct))
+               (format "Required %s: %s" word (number req)))))
          (remove nil?))))
 
 (defn augment-skills
@@ -864,10 +936,6 @@
   raised by the character carrying it. See character-stats/damage-bonuses."
   nil)
 
-(def ^:dynamic *character*
-  "The character whose bonuses a skill's damage is stated for, when it is not
-  the loaded one -- the character sheet binds the character it draws."
-  nil)
 
 (def ^:private damage-bonus-cache (atom [nil nil]))
 
@@ -892,8 +960,8 @@
   measured. Damage over time is raised per second and rounded there -- the
   game's own order, which is the only one that lands on its figures."
   [record t v dot?]
-  (if-let [f (and *skill-damage* (number? v)
-                  (character-stats/skill-damage-factor
+  (if-let [x (and *skill-damage* (number? v)
+                  (character-stats/skill-damage
                    *skill-damage*
                    ;; a granted passive is already in the character's totals --
                    ;; Colossal Might's +60% Physical is, and its proc reads 1993-3155
@@ -928,7 +996,7 @@
                                    (* (double v) (/ (double c) 100.0))
                                    v)]
                            (if (and charge (number? v)) (* (double v) charge) v)))))
-                   t dot?))]
+                   t dot? v))]
     ;; "Total Damage Modified by 28%" (offensiveDamageMultModifier) on the
     ;; skill multiplies its damage by 1.28 -- twice, in the game's figures:
     ;; Ember's Calling's Dreeg's Evil Eye states 220 Chaos and 300 Burn a second
@@ -938,10 +1006,10 @@
     ;; of the 567 "Total Damage Modified by" lines in the game's 21,662
     ;; tooltips differs any more; without it 20 items did.
     (let [m (lookup-and-resolve record "offensiveDamageMultModifier")
-          f (if (and (number? m) (not (zero? (double m))))
-              (* f (Math/pow (+ 1.0 (/ (double m) 100.0)) 2))
-              f)]
-      (double (Math/round (* (double v) f))))
+          x (if (and (number? m) (not (zero? (double m))))
+              (* x (Math/pow (+ 1.0 (/ (double m) 100.0)) 2))
+              x)]
+      (double (Math/round (double x))))
     v))
 
 (def ^:dynamic *inline-procs*
@@ -1515,7 +1583,12 @@
      (when (= k "retaliationDamagePct")
        (when (number? v)
          (str (yellow (str (n->str v) "%")) " of Retaliation Damage added to Attack"
-              (when-let [[lo hi] (:retaliation *skill-damage*)]
+              (when-let [[lo hi] (if-let [parts (and (string? (get record "conversionInType"))
+                                                     (:retaliation-parts *skill-damage*))]
+                                   (character-stats/retaliation-range
+                                    parts [(get record "conversionInType") (get record "conversionOutType")
+                                           (lookup-and-resolve- record "conversionPercentage")])
+                                   (:retaliation *skill-damage*))]
                 (when (pos? hi)
                   (format " (%d - %d)" (Math/round (* lo (/ (double v) 100.0)))
                           (Math/round (* hi (/ (double v) 100.0)))))))))
@@ -1784,7 +1857,7 @@
                      ;; second 6345, Internal Trauma 442 a second 8400)
                      rf (when (= who "retaliation") (get-in *skill-damage* [:retaliation-factors t]))
                      scale #(cond (= who "offensive") (skill-scaled record t % true)
-                                  (and rf (number? %)) (double (Math/round (* (double %) rf)))
+                                  (and rf (number? %)) (double (Math/round (* (double %) rf (+ 1.0 1e-7))))
                                   :else %)
                      mx (some-> (num (str stem "Max")) scale)
                      v (scale v)
@@ -1879,7 +1952,10 @@
                                              :let [n (num x)] :when n]
                                          n)))
                    f (when f (cond-> (+ f (/ (or own 0.0) 100.0)) (= t "Elemental") (/ 3.0)))
-                   scale #(if (and f %) (double (Math/round (* (double %) f))) %)
+                   ;; a half rounds up, as for a skill's damage (skill-scaled):
+                   ;; TestLow64's Faceguard of Justice states 750-1550 Fire at
+                   ;; +747% as 6353-13129, where 6352.5 falls a hair short
+                   scale #(if (and f %) (double (Math/round (* (double %) f (+ 1.0 1e-7)))) %)
                    v (scale v)
                    mx (scale (num (str "retaliation" t "Max")))
                    spread? (and mx (> mx (double v)))
@@ -2098,11 +2174,22 @@
                      (let [eqs (some-> (get pet "characterAttributeEquations") not-empty str dbu/record-by-name)
                            life (ev (get eqs "characterLife") {"charLevel" pet-level})
                            mana (ev (get eqs "characterMana") {"charLevel" pet-level})
-                           le (:life-energy pb)]
+                           le (:life-energy pb)
+                           ;; a whole number that double precision leaves a
+                           ;; hair short is that number: TestNight's +16% makes a
+                           ;; Sacred Crate's 100 Health 116 in game, where
+                           ;; 115.99999999999999 truncates to 115 (single
+                           ;; precision throughout, or a margin of 1e-7 of the
+                           ;; figure, makes d103_relic's 69512.99 69513)
+                           raised (fn [base pct] (long (+ (* base (+ 1.0 (/ pct 100.0))) 1e-9)))]
                        (remove nil?
-                               [(when life (str (yellow (str (long (* life (+ 1.0 (/ (+ (sum-own "characterLifeModifier") (:life le 0.0)) 100.0))))))
+                               [(when life (str (yellow (str (raised life (+ (sum-own "characterLifeModifier") (:life le 0.0)))))
                                                 " Health"))
-                                (when mana (str (yellow (str (long (* mana (+ 1.0 (/ (+ (sum-own "characterManaModifier") (:energy le 0.0)) 100.0))))))
+                                ;; Energy is rounded where Health is truncated: the
+                                ;; Blighted Rift Scourge's ((64 x 5)^1.27)+60 =
+                                ;; 1578.94 reads 1579 on TestLow64 (53 items), and
+                                ;; TestLow30's pets 559 and 469
+                                (when mana (str (yellow (str (Math/round (* mana (+ 1.0 (/ (+ (sum-own "characterManaModifier") (:energy le 0.0)) 100.0))))))
                                                 " Energy"))])))
             abilities (for [[i r] pet-skills
                             :let [b (some-> r (get "buffSkillName") not-empty str dbu/record-by-name)
