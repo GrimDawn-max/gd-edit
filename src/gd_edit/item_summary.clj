@@ -1555,7 +1555,7 @@
      ;; hand. A modifier's "30% Weapon Damage" stays as it is -- the game states
      ;; it without figures.
      (when (and (= k "weaponDamagePct") (number? v) (not *skill-modifier?*))
-       (when-let [{:keys [main main-fixed off off-fixed both]} (some-> (:weapon *skill-damage*) deref)]
+       (when-let [{:keys [main main-fixed off off-fixed both two-handed?]} (some-> (:weapon *skill-damage*) deref)]
          (let [main-fixed (or main-fixed 0.0)
                main (when main (mapv #(- % main-fixed) main))
                line (fn [label [lo hi] fixed]
@@ -1590,12 +1590,21 @@
                                    (not (str/blank? anim))
                                    (not (#{"Groundripper" "GroundSlam" "Sunspot"} anim))))
                  dual? (some? both)
-                 off-only? (and off (if dual?
+                 wave? (and (= "Skill_AttackWave" cls) (not (str/starts-with? anim "Breath")))
+                 ;; a two-hander is saved in both hands, the second copy with
+                 ;; rolls of its own; a wave of no animation of its own states
+                 ;; each copy as a hand, and nothing else states the second:
+                 ;; TestTwoHand's 26 Off-Hand lines are all such waves (Wyrmfire
+                 ;; Breath's "10% Off-Hand Damage (1683 - 3579)"), while its
+                 ;; Groundripper and Forcewave waves (c005_blunt2h, c001_relic)
+                 ;; and its weapon attacks state the main hand alone
+                 off (when-not (and two-handed? (not (and wave? (str/blank? anim)))) off)
+                 off-only? (and off (not two-handed?) (if dual?
                                       (and strikes? (= anim "LethalGambit"))
                                       (#{"Slam" "Forcewave" "ShatteringSmash"} anim)))
                  both? (and off (if dual?
                                   (and strikes?
-                                       (or (and (= "Skill_AttackWave" cls) (not (str/starts-with? anim "Breath")))
+                                       (or wave?
                                            (and (re-find #"^Skill_(AttackWeapon|WPAttack_|WeaponPool_)" cls)
                                                 (not (#{"AttackSweep" "ReapingArc"} anim)))))
                                   (or (#{"SlamWPS" "ShieldSmash"} anim)
