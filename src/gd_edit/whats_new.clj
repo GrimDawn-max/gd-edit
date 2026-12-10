@@ -55,7 +55,11 @@
             "  Destructive Whispers' Mortar Trap, 2908-6979 Chaos)"
             "Burn Duration, Radius and Target Area worded as in game;"
             "  quest items no longer show crafting bonuses or a level"
-            "no more empty Bonus to All Pets headings"]}
+            "no more empty Bonus to All Pets headings"
+            "a granted skill states Main Hand, Off-Hand or both as the game"
+            "  does: shield slams the off hand, waves and charges both"
+            "a set's granted skill is at its own level (Callidor's Wrath 60%)"
+            "a component's armour is shown: Scaled Hide +35 Armor"]}
    {:version "0.2.596"
     :items ["make-char characters can fight every Celestial boss, the Temple of"
             "  N'erf's included -- the character a build is made from now carries"

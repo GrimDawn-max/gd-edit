@@ -654,6 +654,8 @@
    "defensivePercentReflectionResistance" ["%s Reflected Damage Reduction" [:percentage]]
    "defensivePetrify" ["%s Reduced Petrify Duration" [:percentage]]
    "defensiveProtection" ["%s Armor"]
+   ;; a component's armour, added to the piece it sits in: Scaled Hide "+35 Armor"
+   "defensiveBonusProtection" ["%s Armor" [:signed]]
    "defensiveProtectionModifier" ["Increases Armor by %s" [:percentage]]
    "defensiveSleep" ["%s Sleep Resistance" [:percentage]]
    "defensiveStun" ["%s Reduced Stun Duration" [:percentage]]
@@ -1275,9 +1277,22 @@
                       (str (yellow (str (n->str v) "%")) " " label
                            (format " (%d - %d)" (Math/round (* lo (/ (double v) 100.0)))
                                    (Math/round (* hi (/ (double v) 100.0))))))]
-           (str/join "\n" (cond-> [(line "Main Hand Damage" main)]
-                            (and off (= "Skill_AttackWave" (str (get record "Class"))))
-                            (conj (line "Off-Hand Damage" off)))))))
+           ;; Which hands the game states follows the skill's attack animation,
+           ;; read off 161 granted skills in the TestRolls2 dumps (a shield in
+           ;; the off hand): a shield slam (Slam; Gavel of Justice's Forcewave)
+           ;; strikes with the off hand alone; a wave (but not a breath), a
+           ;; charge, a rush, SlamWPS and ShieldSmash state both; the rest --
+           ;; Flame Breath, Rebuke, Ring of Steel -- the main hand alone.
+           (let [cls (str (get record "Class"))
+                 anim (str (get record "skillSpecialAnimationName"))
+                 off-only? (and off (#{"Slam" "Forcewave"} anim))
+                 both? (and off (or (#{"SlamWPS" "ShieldSmash"} anim)
+                                    (#{"Skill_AttackWeaponCharge" "Skill_AttackPathCharge"} cls)
+                                    (and (= "Skill_AttackWave" cls)
+                                         (not (str/starts-with? anim "Breath")))))]
+             (str/join "\n" (cond off-only? [(line "Off-Hand Damage" off)]
+                                  both?     [(line "Main Hand Damage" main) (line "Off-Hand Damage" off)]
+                                  :else     [(line "Main Hand Damage" main)]))))))
 
      ;; ---- "80% of Retaliation Damage added to Attack (3517 - 3517)": the
      ;; character's retaliation, when one is loaded
@@ -1970,7 +1985,9 @@
   gives three separate +3s at its three-piece tier. Pairing them by index matters
   -- gating name1 on level1 alone would render the other two as \"+3 to null\"."
   (merge
-   {"itemSkillLevel"            ["itemSkillName"]
+   {;; with its level equation, a plain string: Callidor's Wrath on the
+    ;; c025 set is level 1 ("60% Main Hand Damage"), not its top level 2
+    "itemSkillLevel"            ["itemSkillName" "itemSkillLevelEq"]
     ;; a conversion's types are plain names; its percentage says when it
     ;; applies (Armorum Excrementis converts Physical and Fire to Acid at 3)
     "conversionPercentage"      ["conversionInType" "conversionOutType"]
@@ -2006,8 +2023,18 @@
                              c companions
                              :let [v (get set-record c)]
                              :when (string? v)]
-                         [c v]))]
-    (merge numeric names)))
+                         [c v]))
+        m (merge numeric names)]
+    ;; The granted skill's level is its level equation at the set's item level,
+    ;; as for an item: the tier array only says from when it applies. Taken as
+    ;; an index, its 1 read the c025 set's Callidor's Wrath at level 2 (80%)
+    ;; where the game shows level 1 (60%); the Infernal Champion's equation
+    ;; says 2, as the game does.
+    (if-let [lvl (and (m "itemSkillLevelEq")
+                      (calc-item-skill-level {"itemSkillLevelEq" (m "itemSkillLevelEq")
+                                              "itemLevel" (set-record "itemLevel")}))]
+      (assoc m "itemSkillLevel" lvl)
+      m)))
 
 (defn- set-bonus-tiers
   "Bonuses grouped by the piece count at which each first appears.
