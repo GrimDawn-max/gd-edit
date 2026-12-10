@@ -2505,7 +2505,7 @@
                 (binding [*stat-ranges* nil]
                   (effect-kv->string record [key (get record key)]))))]))))
 
-(defn item-summary
+(defn- plain-item-summary
   [item]
 
   (let [;; a quest item has no use for affixes, and the game shows none: a
@@ -2742,6 +2742,80 @@
      flatten
      (remove nil?)
      dedupe)))))
+
+;; ---------------------------------------------------------------- blueprints
+
+(defn- blueprint-summary
+  "A blueprint (ItemArtifactFormula) as the game shows it, read off 969
+  game-built tooltips: its own name and text; \"Ingredients:\" -- the base
+  reagent first, then reagent1 to reagent6, each with its count, \"Scrap (25)\",
+  \"Ashes of Awakening (8)\"; then \"Crafts:\" and the whole tooltip of what it
+  crafts, requirements included. That is forcedRandomArtifactName where there is
+  one (267), else artifactName. It is built at seed 0, whose draws are all zero,
+  so every stat stands at the bottom of its range: Decorated Pauldrons read
+  +354 Health [354-530]. One crafted through a loot table, which adds an affix,
+  says \"+Random Stat(s)\" after its stats. Learned or not depends on the
+  character, and is left out."
+  [item]
+  (let [bp (dbu/record-by-name (:basename item))
+        lt (dbu/localization-table)
+        tag (fn [k fallback] (str/replace (or (get lt k) fallback) #"\{\^.\}" ""))
+        crafted-name (or (not-empty (str (get bp "forcedRandomArtifactName")))
+                         (get bp "artifactName"))
+        crafted (dbu/record-by-name crafted-name)
+        from-table? (str/starts-with? (str (some-> (get bp "artifactName") dbu/record-by-name (get "Class")))
+                                      "Loot")
+        ;; a base that may be any of several records -- the seven variants of
+        ;; Rift Scourge Slicer -- is named by the first; a reagent named twice
+        ;; is one line with the counts added, as on the test blueprints; one
+        ;; with no count is not asked for (Basilisk Claw's Venom-Tipped Ammo),
+        ;; and equipment, which does not stack, is asked for once: the Kurn
+        ;; daggers' five Stormplume Crests read "Stormplume Crest (1)"
+        reagents (->> (for [k (cons "reagentBase" (map #(str "reagent" %) (range 1 7)))
+                            :let [n (get bp (str k "BaseName"))
+                                  r (some-> (if (sequential? n) (first n) n) not-empty dbu/record-by-name)
+                                  q (get bp (str k "Quantity"))]
+                            :when (and r (number? q) (pos? q))]
+                        [(dbu/item-base-record-get-name r)
+                         (if (re-find #"^(Armor|Weapon|ItemArtifact$)" (str (get r "Class"))) 1 (long q))])
+                      (reduce (fn [acc [nm q]]
+                                (if-let [i (first (keep-indexed (fn [i [n _]] (when (= n nm) i)) acc))]
+                                  (update-in acc [i 1] + q)
+                                  (conj acc [nm q])))
+                              [])
+                      (map (fn [[nm q]] (format "%s (%d)" nm q))))
+        crafted-lines (when (and crafted (not= "ItemArtifactFormula" (get crafted "Class")))
+                        (->> (plain-item-summary
+                              (assoc item :basename crafted-name :seed 0 :stack-count 1
+                                     :prefix-name "" :suffix-name "" :modifier-name "" :transmute-name ""
+                                     :relic-name "" :relic-bonus "" :relic-seed 0 :augment-name ""
+                                     :augment-seed 0 :ascended-name ""))
+                             (remove #(str/starts-with? (str %) "Item Level:"))))
+        ;; the random line goes after the stats: before a set, or the requirements
+        [stats more] (split-with #(not (re-find #"^(Required |\u001b\[33m.* \(\d+ pieces\))" (str %)))
+                                 crafted-lines)]
+    (->> [(yellow (dbu/item-name item))
+          (when-let [item-text (get bp "itemText")]
+            (for [part (str/split (str/replace (str item-text) #"\^[A-Za-mo-z]" "") #"\^n")
+                  :when (not (str/blank? part))]
+              (u/wrap-line 80 (str/trim part))))
+          (when (seq reagents)
+            ["" (tag "tagCraftingComponentRequired" "Ingredients:") reagents])
+          (when (seq crafted-lines)
+            ["" (tag "tagCraftingCreate" "Crafts:") ""
+             (if from-table?
+               [(reverse (drop-while str/blank? (reverse stats)))
+                (tag "tagCraftingRandom" "+Random Stat(s)") "" more]
+               crafted-lines)])]
+         flatten
+         (remove nil?)
+         reverse (drop-while #(= "" %)) reverse)))
+
+(defn item-summary
+  [item]
+  (if (= "ItemArtifactFormula" (some-> (dbu/record-by-name (:basename item)) (get "Class")))
+    (blueprint-summary item)
+    (plain-item-summary item)))
 
 (defn interesting-fields
   [record]

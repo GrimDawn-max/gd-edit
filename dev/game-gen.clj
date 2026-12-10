@@ -130,6 +130,27 @@
                 (conj acc l))))
           [] lines))
 
+;; gd-edit wraps a long text at 80 columns where the game keeps one line, and a
+;; break can fall before a figure or after a full stop, which unwrap leaves
+;; alone ("... Beronath's Aspect." / "Characters below level 58 may craft an
+;; Epic item instead."): a run of gd-edit's lines that joins up to exactly one
+;; of the game's long lines is that line
+(defn- rejoin [game mine]
+  (let [long-lines (filter #(> (count %) 80) game)
+        whole (set long-lines)]
+    (if (empty? whole)
+      mine
+      (loop [ms (vec mine) i 0]
+        (if (>= i (count ms))
+          ms
+          (let [end (loop [s (ms i) j (inc i)]
+                      (cond (whole s) j
+                            (and (< j (count ms)) (some #(str/starts-with? % (str s " ")) long-lines))
+                            (recur (str s " " (ms j)) (inc j))))]
+            (if (and end (> end (inc i)))
+              (recur (into (conj (subvec ms 0 i) (str/join " " (subvec ms i end))) (subvec ms end)) (inc i))
+              (recur ms (inc i)))))))))
+
 (defn- mine-lines [item]
   (->> (isum/item-summary item) flatten (filter string?) (mapcat str/split-lines)
        (map norm) (remove str/blank?) unwrap))
@@ -152,7 +173,7 @@
                  (let [l (first ls) close #(if cur (conj acc cur) acc)]
                    (cond (nil? l) (close)
                          (str/starts-with? l "===== GEN ")
-                         (recur (rest ls) {:tag (second (re-find #"tag=(\S+)" l)) :lines []} (close))
+                         (recur (rest ls) {:tag (second (re-find #"tag=(.+?) record=" l)) :lines []} (close))
                          (and cur (re-find #"^    \[-?[0-9]+\] " l))
                          (recur (rest ls) (update cur :lines conj (str/replace l #"^    \[-?[0-9]+\] " "")) acc)
                          (and cur (re-find #"^    \(" l))
@@ -189,7 +210,7 @@
               mine (get mine-of tag)]
           (if (some #(str/starts-with? % "ERROR ") mine)
             (do (swap! tally update :error inc) (println " ERROR" tag (first mine)))
-            (let [[g m] (multiset-diff game mine)
+            (let [[g m] (multiset-diff game (rejoin game mine))
                   g (filter stat? g) m (filter stat? m)]
               (if (and (empty? g) (empty? m))
                 (swap! tally update :same inc)
