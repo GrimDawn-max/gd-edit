@@ -764,7 +764,11 @@
                    ;; a granted passive is already in the character's totals --
                    ;; Colossal Might's +60% Physical is, and its proc reads 1993-3155
                    ;; in game, not the 2029-3212 that counting it twice gives
-                   (if (= "Skill_Passive" (str (get record "Class")))
+                   ;; likewise a running granted buff: Void Weapons' +75% Chaos is
+                   ;; in the totals while the Riftstone is worn, and its 4-16 Chaos
+                   ;; reads 116-465 in game, not the 119-477 of counting it twice
+                   (if (or (= "Skill_Passive" (str (get record "Class")))
+                           (contains? (:counted *skill-damage*) (:recordname record)))
                      (constantly nil)
                      #(lookup-and-resolve record %))
                    t dot?))]
@@ -803,7 +807,10 @@
       (if-let [msg (effect-string-map k)]
         (format (first msg) (apply val-or-range->string v
                                    (cond-> (second msg)
-                                     (and *skill-modifier?* (= k "skillCooldownTime"))
+                                     ;; a modifier adds to someone else's skill, and the
+                                     ;; game signs it: "+1 Summon Limit" (Mortar Trap),
+                                     ;; "+120 Second Duration" (Pneumatic Burst)
+                                     (and *skill-modifier?* (#{"skillCooldownTime" "skillActiveDuration" "petLimit"} k))
                                      (conj :signed))))
 
         ;; Some effects require more than 1 `kv` pair to specify
@@ -2121,7 +2128,12 @@
            (when-not (or (recursion-blocks :pets)
                          (and (recursion-blocks :affix) *pet-bonus*))
              (when-let [pet-bonus-record (or (when (empty? recursion-blocks) (:record *pet-bonus*))
-                                             (dbu/record-by-name (record "petBonusName")))]
+                                             ;; a granted skill's pet bonus is at the skill's
+                                             ;; level: Dracarris's Hellspawn (level 2) gives
+                                             ;; +180% Fire and 1250 Fire Retaliation, as in game
+                                             (cond-> (dbu/record-by-name (record "petBonusName"))
+                                               (record "itemSkillLevel")
+                                               (assoc "itemSkillLevel" (record "itemSkillLevel"))))]
                (concat
                 ["" "Bonus to All Pets"]
                 ;; A pet bonus rolls from the item's seed, so at the top level

@@ -40,7 +40,12 @@
             "  shows its Health and Energy and its abilities' damage"
             "a granted skill's \"500% Main Hand Damage\" shows the figures the"
             "  game states for the character (and Off-Hand Damage on wave skills)"
-            "the Armor Rating is rounded as the game rounds it (2088, not 2087)"]}
+            "the Armor Rating is rounded as the game rounds it (2088, not 2087)"
+            "a granted skill's Bonus to All Pets is at the skill's level"
+            "  (Dracarris's Hellspawn: +180% Fire, 1250 Fire Retaliation)"
+            "a running granted buff's damage no longer counts its own bonus"
+            "  twice (Void Weapons 116-465 Chaos, as in game)"
+            "a skill modifier's Summon Limit and Duration are signed: +1, +120"]}
    {:version "0.2.596"
     :items ["make-char characters can fight every Celestial boss, the Temple of"
             "  N'erf's included -- the character a build is made from now carries"

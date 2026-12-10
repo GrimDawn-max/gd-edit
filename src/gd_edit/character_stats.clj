@@ -280,7 +280,14 @@
      :cunning (double (get-in st [:exact :cunning]))
      :spirit (double (get-in st [:exact :spirit]))
      :retaliation (retaliation-range character)
-     :retaliation-factors (retaliation-factors character)}))
+     :retaliation-factors (retaliation-factors character)
+     ;; skills already in :totals: one of them stating its own damage must not
+     ;; add its own bonus again
+     :counted (set (for [[_ sources] (res/stat-sources character)
+                         s sources
+                         :let [n (some-> (:record s) :recordname)]
+                         :when n]
+                     n))}))
 
 (defn pet-damage-bonuses
   "damage-bonuses for a pet that scales with pet bonuses: the character's
