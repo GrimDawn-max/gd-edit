@@ -304,9 +304,15 @@
   [record v]
   (if (vector? v)
     (let [skill-level (record "itemSkillLevel")]
-      (if (and (integer? skill-level)
-               (< -1 skill-level (count v)))
+      (cond
+        (and (integer? skill-level) (< -1 skill-level (count v)))
         (nth v skill-level)
+        ;; a level past the record's last is its last: Molten Walkers
+        ;; (item level 10, itemLevel/4+1 = level 3) grant a two-level Flame
+        ;; Patch and the game states the second's 60 Fire, 1201 on TestRolls2
+        (and (integer? skill-level) (>= skill-level (count v)) (seq v))
+        (peek v)
+        :else
         (first v)))
     v))
 
@@ -1593,6 +1599,18 @@
            :skip
            (when (number? v)
              (let [f (get-in *skill-damage* [:retaliation-factors t])
+                   ;; the skill's own retaliation bonuses count as well, as a
+                   ;; skill's damage bonuses do: Blade-Ward Tincture's 600
+                   ;; Physical with its own +150% reads 3180 on TestRolls2
+                   ;; (+280% All Retaliation), Stoneguard's 1400 with +250%
+                   ;; 8820. Elemental is stated as a third, as its damage is:
+                   ;; Ultos' Shield's 500 with +400% reads 1300.
+                   own (when (and f (not= "Skill_Passive" (str (get record "Class")))
+                                  (not (contains? (:counted *skill-damage*) (:recordname record))))
+                         (reduce + 0.0 (for [x [(str "retaliation" t "Modifier") "retaliationTotalDamageModifier"]
+                                             :let [n (num x)] :when n]
+                                         n)))
+                   f (when f (cond-> (+ f (/ (or own 0.0) 100.0)) (= t "Elemental") (/ 3.0)))
                    scale #(if (and f %) (double (Math/round (* (double %) f))) %)
                    v (scale v)
                    mx (scale (num (str "retaliation" t "Max")))
