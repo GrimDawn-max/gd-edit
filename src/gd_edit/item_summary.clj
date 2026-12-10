@@ -303,7 +303,15 @@
   the item at all, which is what throwing here used to do."
   [record v]
   (if (vector? v)
-    (let [skill-level (record "itemSkillLevel")]
+    (let [skill-level (record "itemSkillLevel")
+          ;; and never past the skill's own last level, though its arrays may
+          ;; run on: the Blighted Rift Scourge's Poison Nova (skillMaxLevel 2,
+          ;; arrays of 3) is given level 3 by its pet and states the second
+          ;; entry's 172 Poison, 404 Acid on TestRolls2
+          mx (some-> (record "skillMaxLevel") (#(when (number? %) (long %))))
+          skill-level (if (and (integer? skill-level) mx (pos? mx) (>= skill-level mx))
+                        (dec mx)
+                        skill-level)]
       (cond
         (and (integer? skill-level) (< -1 skill-level (count v)))
         (nth v skill-level)
