@@ -365,11 +365,17 @@
 ;;   - An empty or switched-off main hand hits for 1 Physical (TestWpn1: 500% is
 ;;     14 at Cunning 425).
 ;;
+;;   - A shield in the off hand hits for 1 Physical besides, and only the part
+;;     of it no conversion moves is raised by the skill's percentage: the part
+;;     converted (TestRolls2's 21.5% Physical -> Chaos, at its Chaos bonus) is
+;;     added to the share as it is. The game's 36 different Off-Hand figures on
+;;     TestRolls2, 10% to 500% (942 - 1011 to 46791 - 50222), fit
+;;     pct x (off + 6.04) + 6.25 to the point, low and high alike; the 1
+;;     Physical raised and converted in full, or not at all, misses by up to 25.
+;;
 ;; TestRolls2 5568.9 - 6952.2 against the sheet's 5569 - 6952 and the skills'
-;; 10/15/30/200%; TestWpn2 Dracarris alone 2630 - 3605 at 500%, TestWpn3 with
-;; the ring 2741 - 3758, both exact. Its 500% line reads 27846 where this gives
-;; 27844, and the two Off-Hand lines (15% and 30%) carry about 7 more than this
-;; at both percentages: neither is accounted for yet.
+;; 3% to 800% main-hand figures; TestWpn2 Dracarris alone 2630 - 3605 at 500%,
+;; TestWpn3 with the ring 2741 - 3758, all exact.
 
 (def ^:private hit-types ["Physical" "Pierce" "Fire" "Cold" "Lightning" "Poison" "Life" "Aether" "Chaos"])
 (def ^:private dot-types ["Physical" "Bleeding" "Fire" "Cold" "Lightning" "Poison" "Life"])
@@ -407,10 +413,15 @@
                [in (reduce (fn [m [_ out p]] (update m out (fnil + 0.0) (/ (* p scale) 100.0))) {} cs)]))))
 
 (defn weapon-damage
-  "{:main [lo hi] :off [lo hi]} -- the damage of one attack with each hand, as
-  the game states it; :off is nil with nothing in the off hand. See above."
-  [character]
-  (let [bonuses (damage-bonuses character)
+  "{:main [lo hi] :off [lo hi] :off-fixed x} -- the damage of one attack with
+  each hand, as the game states it; :off is nil with nothing in the off hand.
+  :off-fixed is the part of the off hand's figure a skill's percentage does not
+  raise (a shield's converted 1 Physical), zero otherwise. `extra`, {field
+  pct}, is added to the character's bonuses: a skill's own. See above."
+  ([character] (weapon-damage character nil))
+  ([character extra]
+  (let [bonuses (cond-> (damage-bonuses character)
+                  (seq extra) (update :totals #(merge-with + % extra)))
         conv (conversions character)
         sources (for [[_ srcs] (res/stat-sources character), s srcs] s)
         hands (res/weapon-hands character)
@@ -442,6 +453,14 @@
                                   {} hits)
                 raised (fn [m dot?] (reduce (fn [acc [t r]] (mapv + acc (mapv (partial * (factor t dot?)) r))) [0.0 0.0] m))
                 dots (into {} (for [t dot-types] [t (sum (str "offensiveSlow" t))]))]
-            (mapv + (raised converted false) (raised dots true))))]
+            (mapv + (raised converted false) (raised dots true))))
+        ;; a shield's own 1 Physical: what stays Physical is raised with the
+        ;; rest, what converts is not -- see above
+        shield? (= "WeaponArmor_Shield" (str (get (some-> (get-in hands [:off :basename]) not-empty dbu/record-by-name) "Class")))
+        outs (get conv "Physical" {})
+        kept (* (- 1.0 (reduce + 0.0 (vals outs))) (factor "Physical" false))
+        moved (reduce + 0.0 (for [[o p] outs] (* p (factor o false))))]
     {:main (one-hand :main)
-     :off (when (:off hands) (one-hand :off))}))
+     :off (when (:off hands)
+            (cond-> (one-hand :off) shield? (->> (mapv + [kept kept]))))
+     :off-fixed (if (and (:off hands) shield?) moved 0.0)})))

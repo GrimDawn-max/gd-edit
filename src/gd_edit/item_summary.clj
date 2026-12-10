@@ -283,6 +283,12 @@
        ;; (02) above Callidor's Tempest (05); Amatok's Pact above Avalanche
        ;; (both playerclass10, wpattack02). Fits all eight captured items.
        (sort-by #(str/lower-case (str (:name %))))
+       ;; a modifier to a transmuter is not shown: Lagoth'Ak's Voidbinding
+       ;; changes Blackwater Cocktail and its High Potency alike, and the game
+       ;; lists Blackwater Cocktail alone. None of the 26 items in the game's
+       ;; 21,662 tooltips that modify a Skill_Transmuter (High Potency, Quick
+       ;; Jacks, Focused Gaze, Frenetic Throw) names it.
+       (remove #(= "Skill_Transmuter" (str (get (dbu/record-by-name (:name %)) "Class"))))
        (s/transform [s/ALL :name] #(dbu/skill-name-from-record (dbu/record-by-name %)))
        (s/transform [s/ALL :modifier] #(dbu/record-by-name %))))
 
@@ -831,7 +837,17 @@
                    (if (or (= "Skill_Passive" (str (get record "Class")))
                            (contains? (:counted *skill-damage*) (:recordname record)))
                      (constantly nil)
-                     #(lookup-and-resolve record %))
+                     ;; a bonus the skill has only a chance of counts at that
+                     ;; chance: Touch of Chaos's "40% Chance of +320% to All
+                     ;; Damage" makes its 33-135 Chaos 1002-4098 on TestRolls2,
+                     ;; +128% on the character's own, as on all five items
+                     ;; granting it
+                     (fn [f]
+                       (let [v (lookup-and-resolve record f)
+                             c (lookup-and-resolve record (str f "Chance"))]
+                         (if (and (number? v) (number? c) (< 0.0 (double c) 100.0))
+                           (* (double v) (/ (double c) 100.0))
+                           v))))
                    t dot?))]
     (double (Math/round (* (double v) f)))
     v))
@@ -1337,11 +1353,11 @@
      ;; hand. A modifier's "30% Weapon Damage" stays as it is -- the game states
      ;; it without figures.
      (when (and (= k "weaponDamagePct") (number? v) (not *skill-modifier?*))
-       (when-let [{:keys [main off]} (some-> (:weapon *skill-damage*) deref)]
-         (let [line (fn [label [lo hi]]
+       (when-let [{:keys [main off off-fixed]} (some-> (:weapon *skill-damage*) deref)]
+         (let [line (fn [label [lo hi] fixed]
                       (str (yellow (str (n->str v) "%")) " " label
-                           (format " (%d - %d)" (Math/round (* lo (/ (double v) 100.0)))
-                                   (Math/round (* hi (/ (double v) 100.0))))))]
+                           (format " (%d - %d)" (Math/round (+ (* lo (/ (double v) 100.0)) fixed))
+                                   (Math/round (+ (* hi (/ (double v) 100.0)) fixed)))))]
            ;; Which hands the game states follows the skill's attack animation,
            ;; read off 161 granted skills in the TestRolls2 dumps (a shield in
            ;; the off hand): a shield slam (Slam; Gavel of Justice's Forcewave)
@@ -1355,9 +1371,9 @@
                                     (#{"Skill_AttackWeaponCharge" "Skill_AttackPathCharge"} cls)
                                     (and (= "Skill_AttackWave" cls)
                                          (not (str/starts-with? anim "Breath")))))]
-             (str/join "\n" (cond off-only? [(line "Off-Hand Damage" off)]
-                                  both?     [(line "Main Hand Damage" main) (line "Off-Hand Damage" off)]
-                                  :else     [(line "Main Hand Damage" main)]))))))
+             (str/join "\n" (cond off-only? [(line "Off-Hand Damage" off (or off-fixed 0.0))]
+                                  both?     [(line "Main Hand Damage" main 0.0) (line "Off-Hand Damage" off (or off-fixed 0.0))]
+                                  :else     [(line "Main Hand Damage" main 0.0)]))))))
 
      ;; ---- "80% of Retaliation Damage added to Attack (3517 - 3517)": the
      ;; character's retaliation, when one is loaded
@@ -2274,8 +2290,15 @@
            (when-not (recursion-blocks :pet-skill)
              (when-let [pet-skill (dbu/record-by-name (record "petSkillName"))]
                ;; scaled like the player's own: "1601 Fire Damage" from a Thermite
-               ;; Mine modifier's 80, measured. A summon's modifier is not yet.
-               (effect-summary pet-skill (conj recursion-blocks :pet-skill))))
+               ;; Mine modifier's 80, measured. A summon's modifier is marked
+               ;; isPetBonusScaling and is the pet's: raised by the character's
+               ;; pet bonuses, no attribute -- Wendigo Gaze's 120 Physical to
+               ;; Briarthorn reads 282 (+135% All Damage), Halion's 100 Fire to
+               ;; the Hellhound 379 (and +144% Fire), on TestRolls2.
+               (binding [*skill-damage* (if (= 1 (some-> (pet-skill "isPetBonusScaling") long))
+                                          (pet-damage-bonuses)
+                                          *skill-damage*)]
+                 (doall (effect-summary pet-skill (conj recursion-blocks :pet-skill))))))
 
            ;; Mastery augments
            (for [mastery (augment-masteries record)]
