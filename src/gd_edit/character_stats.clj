@@ -47,7 +47,8 @@
       independently confirms that item-granted buffs stack per component -- a
       conclusion first reached from resistances, by a wholly unrelated
       measurement."
-  (:require [gd-edit.db-utils :as dbu]
+  (:require [clojure.string :as str]
+            [gd-edit.db-utils :as dbu]
             [gd-edit.item-stats :as item-stats]
             [gd-edit.resistances :as res]))
 
@@ -331,3 +332,108 @@
         (if (and (= t "Elemental") (not dot?))
           (/ factor 3.0)
           factor)))))
+
+;; ---------------------------------------------------------------------------
+;; Weapon damage: the "(lo - hi)" of a granted skill's "500% Main Hand Damage"
+;; and "15% Off-Hand Damage", and of the character sheet's Weapon Damage.
+;;
+;; Measured 2026-12-10 against the sheet's damage-by-type page on TestRolls2
+;; (every type exact) and three test characters holding one thing each:
+;;
+;;   - Each hand: its own weapon's damage, the flat damage of everything worn
+;;     that is not in the other hand (a weapon and the relic in it reach only
+;;     their own hand -- TestRolls2's shield Seal of Might 13 Physical is not in
+;;     the main hand, Dracarris's Riftstone 2-8 Chaos is not in the off hand),
+;;     and every aura and skill's flat damage. Conversions and percentages
+;;     come from everything, both hands included.
+;;   - Elemental is a third each of Fire, Cold and Lightning; conversions then
+;;     move each type's share (Riftstone 10% + amulet 11.5% Physical -> Chaos,
+;;     ring 29.8% Fire -> Chaos).
+;;   - Each type is raised as a granted skill's is: its bonus, All Damage,
+;;     Elemental for fire/cold/lightning, and Spirit/215 or Cunning/245.
+;;   - Damage over time is added per second, raised by its own bonus and
+;;     Spirit/200 or Cunning/215: TestRolls2's Bleed 416, Frostburn 147 and
+;;     Poison 183 make up the 746 the hits fall short of the sheet's figure.
+;;   - An empty or switched-off main hand hits for 1 Physical (TestWpn1: 500% is
+;;     14 at Cunning 425).
+;;
+;; TestRolls2 5568.9 - 6952.2 against the sheet's 5569 - 6952 and the skills'
+;; 10/15/30/200%; TestWpn2 Dracarris alone 2630 - 3605 at 500%, TestWpn3 with
+;; the ring 2741 - 3758, both exact. Its 500% line reads 27846 where this gives
+;; 27844, and the two Off-Hand lines (15% and 30%) carry about 7 more than this
+;; at both percentages: neither is accounted for yet.
+
+(def ^:private hit-types ["Physical" "Pierce" "Fire" "Cold" "Lightning" "Poison" "Life" "Aether" "Chaos"])
+(def ^:private dot-types ["Physical" "Bleeding" "Fire" "Cold" "Lightning" "Poison" "Life"])
+
+(defn- flat-range
+  "[min max] of `stem` (offensiveFire, offensiveSlowBleeding...) on one source;
+  a source with a Min and no Max is a fixed amount."
+  [source stem]
+  (let [v (res/collect [source] [(str stem "Min") (str stem "Max")])
+        lo (get v (str stem "Min"))]
+    (when (and lo (pos? lo))
+      [lo (max lo (get v (str stem "Max") lo))])))
+
+(defn- conversions
+  "type -> {out-type fraction}: every damage conversion the character carries,
+  totals over 100% scaled down to 100."
+  [character]
+  (let [items (res/active-items character)
+        rolled (for [it items, e (item-stats/rolled-entries it) :when (:in e)]
+                 [(:in e) (:out e) (double (:value e))])
+        recorded (for [[_ srcs] (res/stat-sources character)
+                       src srcs
+                       :let [r (:record src)] :when r
+                       idx ["" "2" "3"]
+                       :let [in (get r (str "conversionInType" idx))
+                             out (get r (str "conversionOutType" idx))
+                             f (str "conversionPercentage" idx)
+                             p (get (res/collect [(dissoc src :keep)] [f]) f)]
+                       :when (and (string? in) (string? out) p (pos? p))]
+                   [in out (double p)])
+        by-in (group-by first (concat rolled recorded))]
+    (into {} (for [[in cs] by-in
+                   :let [total (reduce + (map #(nth % 2) cs))
+                         scale (if (> total 100.0) (/ 100.0 total) 1.0)]]
+               [in (reduce (fn [m [_ out p]] (update m out (fnil + 0.0) (/ (* p scale) 100.0))) {} cs)]))))
+
+(defn weapon-damage
+  "{:main [lo hi] :off [lo hi]} -- the damage of one attack with each hand, as
+  the game states it; :off is nil with nothing in the off hand. See above."
+  [character]
+  (let [bonuses (damage-bonuses character)
+        conv (conversions character)
+        sources (for [[_ srcs] (res/stat-sources character), s srcs] s)
+        hands (res/weapon-hands character)
+        factor (fn [t dot?] (or (skill-damage-factor bonuses (constantly nil) t dot?) 1.0))
+        one-hand
+        (fn [h]
+          (let [srcs (remove #(or (let [x (res/hand %)] (and x (not= x h)))
+                                  ;; Vindictive Flame (Skill_OnHitAttackRadius) is a strike
+                                  ;; when hit: its 65 Fire and 30 Physical are that strike's,
+                                  ;; not the attack's (TestRolls2's sheet carries neither),
+                                  ;; though its retaliation is the character's
+                                  (str/starts-with? (str (get (:record %) "Class")) "Skill_OnHit"))
+                             sources)
+                sum (fn [stem] (reduce (fn [[a b] s] (if-let [[x y] (flat-range s stem)] [(+ a x) (+ b y)] [a b]))
+                                       [0.0 0.0] srcs))
+                hits (into {} (for [t (conj hit-types "Elemental")]
+                                [t (mapv + (sum (str "offensive" t)) (sum (str "offensiveBase" t)))]))
+                hits (cond-> hits
+                       (and (= h :main) (nil? (:main hands))) (update "Physical" #(mapv + % [1.0 1.0])))
+                elemental (mapv #(/ % 3.0) (get hits "Elemental"))
+                hits (reduce #(update %1 %2 (fn [r] (mapv + r elemental))) (dissoc hits "Elemental")
+                             ["Fire" "Cold" "Lightning"])
+                converted (reduce (fn [m [t r]]
+                                    (let [outs (get conv t {})
+                                          kept (- 1.0 (reduce + 0.0 (vals outs)))]
+                                      (reduce (fn [m [o p]] (update m o (fnil #(mapv + % (mapv (partial * p) r)) [0.0 0.0])))
+                                              (update m t (fnil #(mapv + % (mapv (partial * kept) r)) [0.0 0.0]))
+                                              outs)))
+                                  {} hits)
+                raised (fn [m dot?] (reduce (fn [acc [t r]] (mapv + acc (mapv (partial * (factor t dot?)) r))) [0.0 0.0] m))
+                dots (into {} (for [t dot-types] [t (sum (str "offensiveSlow" t))]))]
+            (mapv + (raised converted false) (raised dots true))))]
+    {:main (one-hand :main)
+     :off (when (:off hands) (one-hand :off))}))

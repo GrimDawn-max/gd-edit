@@ -745,7 +745,10 @@
       (let [[k v] @damage-bonus-cache]
         (if (identical? k ch)
           v
-          (let [v (try (character-stats/damage-bonuses ch) (catch Throwable _ nil))]
+          (let [v (try (some-> (character-stats/damage-bonuses ch)
+                               (assoc :weapon (delay (try (character-stats/weapon-damage ch)
+                                                          (catch Throwable _ nil)))))
+                       (catch Throwable _ nil))]
             (reset! damage-bonus-cache [ch v])
             v))))))
 
@@ -1238,6 +1241,26 @@
   (let [v (lookup-and-resolve- record k)
         num (fn [f] (let [x (lookup-and-resolve- record f)] (when (number? x) (double x))))]
     (or
+     ;; ---- "500% Main Hand Damage (2630 - 3605)" and, with something in the
+     ;; off hand, "15% Off-Hand Damage (1410 - 1513)": the share of the
+     ;; character's own attack with each hand (character-stats/weapon-damage).
+     ;; Only a wave states the off hand: Ice Wyrm's Breath (Skill_AttackWave)
+     ;; shows both lines on TestRolls2, which holds a shield, while Rebuke
+     ;; (Skill_AttackWeapon), Ring of Steel and Shattering Force
+     ;; (Skill_AttackRadius) and a 200% attack replacement show the main hand
+     ;; alone. The other attack classes are not measured and show the main
+     ;; hand. A modifier's "30% Weapon Damage" stays as it is -- the game states
+     ;; it without figures.
+     (when (and (= k "weaponDamagePct") (number? v) (not *skill-modifier?*))
+       (when-let [{:keys [main off]} (some-> (:weapon *skill-damage*) deref)]
+         (let [line (fn [label [lo hi]]
+                      (str (yellow (str (n->str v) "%")) " " label
+                           (format " (%d - %d)" (Math/round (* lo (/ (double v) 100.0)))
+                                   (Math/round (* hi (/ (double v) 100.0))))))]
+           (str/join "\n" (cond-> [(line "Main Hand Damage" main)]
+                            (and off (= "Skill_AttackWave" (str (get record "Class"))))
+                            (conj (line "Off-Hand Damage" off)))))))
+
      ;; ---- "80% of Retaliation Damage added to Attack (3517 - 3517)": the
      ;; character's retaliation, when one is loaded
      (when (= k "retaliationDamagePct")
@@ -2054,7 +2077,12 @@
                                            [[[(+ (item-line-rank "conversionInType2") 0.5) 0 ""] [::lines racial]]])
                                    (sort-by first)
                                    (map second))))))]
-             (if (= ::lines (first kv)) (second kv) (effect-kv->string record kv)))
+             (if (= ::lines (first kv))
+               (second kv)
+               ;; a stat the game states on two lines (Main Hand and Off-Hand
+               ;; Damage) comes back as one string with a line break
+               (let [x (effect-kv->string record kv)]
+                 (if (and (string? x) (str/includes? x "\n")) (str/split-lines x) x))))
 
            (for [sub-record (when-not (recursion-blocks :extras-only) sub-records)]
              (sub-record->string (cond-> sub-record

@@ -230,7 +230,11 @@
   carried but contribute nothing."
   [character]
   (->> (concat (:equipment character)
-               (->> (:weapon-sets character) (remove :unused) (mapcat :items)))
+               (->> (:weapon-sets character) (remove :unused)
+                    ;; which hand a weapon is in: a weapon's own damage, and the
+                    ;; flat damage of the relic in it, reach only its hand's attacks
+                    (mapcat #(map-indexed (fn [i it] (assoc it ::hand (if (zero? i) :main :off)))
+                                          (:items %)))))
        (filter #(not-empty (str (:basename %))))
        (map as-worn)))
 
@@ -489,6 +493,7 @@
                        [r (when-not (str/includes? (str (get b "Class")) "Debuf") b)])]
     [record level]))
 
+
 (defn active-items
   "The worn items the game actually applies.
 
@@ -503,6 +508,19 @@
   1032 Physique) and the game keeps those attached and working."
   [character]
   (remove #(false? (:attached %)) (equipped character)))
+
+(defn weapon-hands
+  "{:main item :off item} -- what the character holds in each hand of the
+  weapon set in use, nil for an empty hand or one the game switched off."
+  [character]
+  (let [held (filter ::hand (active-items character))]
+    {:main (first (filter #(= :main (::hand %)) held))
+     :off (first (filter #(= :off (::hand %)) held))}))
+
+(defn hand
+  "Which hand a source's item is held in, nil for anything not held."
+  [source]
+  (get-in source [:item ::hand]))
 
 (declare sources-for)
 
@@ -523,14 +541,14 @@
 (defn- sources-for
   [character items]
   (let [bonuses (level-bonuses items)]
-    {:gear (for [it items] {:values (item-stats/rolled-stats it)})
+    {:gear (for [it items] {:values (item-stats/rolled-stats it) :item it})
      :attachments (concat
                    (for [it items
                          k [:relic-name :augment-name :ascended-name]
                          :let [r (some-> (get it k) not-empty str dbu/record-by-name)]
                          :when r]
-                     {:record r})
-                   (for [it items] {:values (:values (item-stats/completion-bonus it))}))
+                     {:record r :item it})
+                   (for [it items] {:values (:values (item-stats/completion-bonus it)) :item it}))
      :sets (for [[record worn] (set-bonuses items)] {:record record :level worn})
      :item-skills (concat (for [[r level] (granted-skills items)] {:record r :level level})
                           (for [m (item-modifiers character items)] {:record m :keep pos?}))
