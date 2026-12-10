@@ -87,7 +87,12 @@
             "transmuter modifiers are no longer listed, as in game"
             "skill modifiers worded as in game: beams, cooldown refreshes,"
             "  Onslaught Stacks, chance groups, negative resistances"
-            "blueprints show their ingredients and the item they craft"]}
+            "blueprints show their ingredients and the item they craft"
+            "granted skills' figures match the game on every kind of character:"
+            "  dual wield, two-handers, casters, pets, retaliation and low levels"
+            "attribute requirements show the character's reduction, as in game"
+            "every item can now be described (no more errors on some foci,"
+            "  shields and items with unusual skill levels)"]}
    {:version "0.2.596"
     :items ["make-char characters can fight every Celestial boss, the Temple of"
             "  N'erf's included -- the character a build is made from now carries"
