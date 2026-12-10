@@ -1079,7 +1079,16 @@
 
           (= k "offensivePercentCurrentLifeMin")
           (format "%s Reduction to Enemy's Health"
-                  (->> (collect-val-range record "offensivePercentCurrentLife")
+                  ;; the top of the range is the skill's first level's,
+                  ;; whatever level the rest is read at: Virulent Pox's Max
+                  ;; runs 3..12 over 60 levels and the game states "2-3%" on
+                  ;; items of level 20 to 84 (its bleeding at their levels),
+                  ;; Bloody Pox's "4-6%" from 6..12 likewise -- all 12 such
+                  ;; lines in the game's 21,662 tooltips
+                  (->> (collect-val-range (cond-> record
+                                            (vector? (record "offensivePercentCurrentLifeMax"))
+                                            (update "offensivePercentCurrentLifeMax" first))
+                                          "offensivePercentCurrentLife")
                        range-str
                        percentage))
           (= k "offensivePercentCurrentLifeMax") nil
@@ -1519,6 +1528,25 @@
      ;; ---- flat damage: "7-23 Lightning Damage [(5-17)-(8-26)]"
      (when-let [[_ t] (re-matches #"offensive(\w+?)Min" k)]
        (when-let [[tag fallback] (damage-kinds t)]
+         (let [;; a skill's damage its own conversion moves in full is stated as
+               ;; what it becomes: Allagast's Sky Shard modifier holds 100-210
+               ;; Lightning and converts all Elemental to Aether, and the game
+               ;; states 702-1474 Aether Damage, at TestRolls2's Aether bonuses
+               ;; -- the only skill in the game's tooltips with both
+               out (when *skill-damage*
+                     (some (fn [idx]
+                             (let [in (get record (str "conversionInType" idx))
+                                   p (num (str "conversionPercentage" idx))
+                                   o (get record (str "conversionOutType" idx))]
+                               (when (and (string? in) (string? o) p (>= p 100.0)
+                                          (or (= in t) (and (= in "Elemental") (#{"Fire" "Cold" "Lightning"} t)))
+                                          (damage-kinds o))
+                                 o)))
+                           ["" "2"]))
+               [tag fallback] (if out (damage-kinds out) [tag fallback])
+               ;; the type the figure is raised as; the record's own fields
+               ;; are still read under the original one
+               st (or out t)]
          (cond
            ;; a value per level can be nothing at this one -- Hellspawn's pet
            ;; bonus gives 0 fire damage at its first -- and the game says nothing
@@ -1526,11 +1554,11 @@
            :skip
 
            (number? v)
-           (let [mx (some->> (num (str "offensive" t "Max")) (#(skill-scaled record t % false)))
-                 v (skill-scaled record t v false)
+           (let [mx (some->> (num (str "offensive" t "Max")) (#(skill-scaled record st % false)))
+                 v (skill-scaled record st v false)
                  spread? (and mx (> mx (double v)))
                  noun (game-noun tag fallback)
-                 noun (if (= t "Physical") (str/replace noun #"^\+\s*" "") noun)
+                 noun (if (= st "Physical") (str/replace noun #"^\+\s*" "") noun)
                  val (if spread?
                        (yellow (str (n->str v) "-" (n->str mx)))
                        (yellow (n->str v)))
@@ -1539,7 +1567,7 @@
                   (with-ranges (str val " " noun)
                     (if (and spread? r1 r2 (not= (vec r1) (vec r2)))
                       (pair-rng r1 r2)
-                      (rng r1))))))))
+                      (rng r1)))))))))
      (when-let [[_ t] (re-matches #"offensive(\w+?)Max" k)]
        (when (damage-kinds t) :skip))
 
