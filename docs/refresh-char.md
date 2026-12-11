@@ -29,6 +29,10 @@ over the change when you leave.
 It checks every item the character is wearing, carrying in its bags and keeping
 in its personal stash. The shared transfer stash is not checked.
 
+Only gear is offered: armour, jewellery, medals, weapons, shields, off-hands and
+relics. Components, augments, Shattered Realm waystones, potions and quest items
+are left as they are, even where something on them rolls.
+
 Every item that rolls needs a full search of every seed, about fifteen seconds,
 so a geared character can take up to 10 minutes. An item that appears more than once
 is searched once.
@@ -36,7 +40,7 @@ is searched once.
 ## Choosing item by item
 
 The screen lists only the items that **can roll higher**. Items already at their
-best roll, and items with nothing that rolls (relics, components, potions), are
+best roll, items with nothing that rolls, and items that are not gear are
 checked but not listed; the last line counts them, and the report lists every
 item. Then each item that can roll higher is shown with its stats now and at its
 best, and how far each is towards the top of every range:

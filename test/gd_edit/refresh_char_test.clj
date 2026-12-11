@@ -18,6 +18,7 @@
             [gd-edit.max-rolls :as mr]
             [gd-edit.seed-search :as ss]
             [gd-edit.commands.item]
+            [gd-edit.db-utils]
             [gd-edit.commands.write]
             [gd-edit.globals]
             [gd-edit.io.gdc]))
@@ -28,11 +29,21 @@
   {:basename "records/items/gearaccessories/rings/d114_ring.dbr" :prefix-name ""
    :suffix-name "" :modifier-name "" :relic-bonus "" :seed 42})
 
+(deftest only-gear-is-offered
+  (doseq [c ["ArmorProtective_Head" "ArmorJewelry_Ring" "ArmorJewelry_Medal" "WeaponMelee_Axe2h"
+             "WeaponArmor_Shield" "WeaponArmor_Offhand" "ItemArtifact"]]
+    (is (rc/gear-class? c) c))
+  (doseq [c ["QuestItem" "ItemRelic" "ItemEnchantment" "OneShot_Scroll" "ItemUsableSkill"
+             "ItemArtifactFormula" nil]]
+    (is (not (rc/gear-class? c)) c)))
+
 (deftest counts-say-what-happened
   (let [rs [{:status :improvable :path [:equipment 0] :item a-ring :new-seed 7}
             {:status :improvable :path [:equipment 1] :item a-ring :new-seed 7}
             {:status :best :path [:equipment 2] :item a-ring}
             {:status :no-rolls :path [:equipment 3] :item a-ring}]]
+    (is (= "X: 5 items checked -- 2 left as they were, 1 already the best roll, 1 with nothing that rolls, 1 not gear."
+           (rc/counts-line "X" (conj rs {:status :not-gear :path [:inventory-sacks 1 :inventory-items 0] :item a-ring}) [])))
     (is (= "X: 4 items checked -- 1 given their best seed, 1 left as they were, 1 already the best roll, 1 with nothing that rolls."
            (rc/counts-line "X" rs [(first rs)])))
     (is (= "X: 4 items checked -- 2 left as they were, 1 already the best roll, 1 with nothing that rolls."
@@ -145,6 +156,10 @@
             (println "  also offered:" (:name r) (:path r)
                      (format "%.3f -> %.3f" (double (:score-now r)) (double (:score-new r)))))
           (println "  refresh-char on TestMaxRoll + 3 drops:" by)
+          (testing "nothing but gear is offered (TestMaxRoll carries waystones that roll)"
+            (doseq [r @offered]
+              (is (rc/gear-class? (get (gd-edit.db-utils/record-by-name (:basename (:item r))) "Class"))
+                  (:name r))))
           (testing "every planted drop is offered"
             (is (= 3 (count planted))))
           (testing "each chosen item gets the best seed there is"

@@ -25,6 +25,7 @@
 
 (def status-words
   {:no-rolls   "nothing on it rolls"
+   :not-gear   "not gear, left as it is"
    :best       "already the best roll"
    :improvable "can roll higher"})
 
@@ -32,7 +33,15 @@
   "Results the screen leaves out: the command is for improving items, so only
   the ones that can roll higher are listed. The summary line counts the rest,
   and the report lists every item."
-  #{:no-rolls :best})
+  #{:no-rolls :not-gear :best})
+
+(defn gear-class?
+  "Whether an item of this game Class is gear a character wears or wields:
+  armour, jewellery, medals, weapons, shields, off-hands and relics. Everything
+  else -- components, augments, Shattered Realm waystones, potions, quest
+  items -- is left alone, even where something on it rolls."
+  [cls]
+  (boolean (re-find #"^(Armor|Weapon|ItemArtifact$)" (str cls))))
 
 (defn- pct [x] (format "%d%%" (Math/round (* 100.0 (double x)))))
 
@@ -51,7 +60,10 @@
       (for [[i path] (map-indexed vector paths)]
         (let [item (get-in character path)
               nm (eu/item-display-name item)
-              r (assoc (eu/best-roll item log) :path path :name nm)]
+              r (assoc (if (gear-class? (get (dbu/record-by-name (:basename item)) "Class"))
+                         (eu/best-roll item log)
+                         {:item item :status :not-gear})
+                       :path path :name nm)]
           (when progress (progress (inc i) n nm r))
           r))))))
 
@@ -82,7 +94,8 @@
                       [(when (pos? given) (format "%d given their best seed" given))
                        (when (pos? declined) (format "%d left as they were" declined))
                        (when (seq (by :best)) (format "%d already the best roll" (count (by :best))))
-                       (when (seq (by :no-rolls)) (format "%d with nothing that rolls" (count (by :no-rolls))))])]
+                       (when (seq (by :no-rolls)) (format "%d with nothing that rolls" (count (by :no-rolls))))
+                       (when (seq (by :not-gear)) (format "%d not gear" (count (by :not-gear))))])]
     (format "%s: %d items checked -- %s." character-name (count results)
             (cond
               (zero? improvable) "every item that rolls already has its best roll"
