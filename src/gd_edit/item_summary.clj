@@ -794,6 +794,13 @@
    "characterIntelligence" ["%s Spirit" [:signed]]
    "characterLife" ["%s Health" [:signed]]
    "characterLifeModifier" ["%s Health" [:signed :percentage]]
+   ;; a multiplier on the whole, the game's own words: Mark of Nerf's
+   ;; Slightly Reduced "Total Health Modified by -33%" (b3000_medal)
+   "characterLifeMultModifier" ["Total Health Modified by %s" [:percentage]]
+   ;; every resistance at once: Fangs of the Buckfather "9% Total Resistance"
+   ;; (d306_relic), the Great White Wolf's Presence "-8% Total Resistance"
+   ;; (d322_head)
+   "defensiveAllResistance" ["%s Total Resistance" [:percentage]]
    ;; The Energy counterpart was missing, so "+20% Energy" rendered as nothing --
    ;; noticed on set bonuses, but it affects any item carrying the field.
    "characterManaModifier" ["%s Energy" [:signed :percentage]]
@@ -946,6 +953,20 @@
   by ...\"."
   nil)
 
+(defn- own-mastery-skill?
+  "True when the skill at `path` belongs to one of the loaded character's
+  masteries. The game describes a modifier to such a skill as the character's
+  own (its \"computed\" tooltip) and states some fields otherwise than for a
+  skill the character cannot have: see game-line*'s skillActiveDuration and
+  skillTargetNumber."
+  [path]
+  (let [ch (or *character* @globals/character)
+        m (second (re-find #"/(playerclass\d+)/" (str path)))]
+    (boolean
+     (and m (some #(and (str/includes? (str (:skill-name %)) (str m "/_classtraining"))
+                        (pos? (long (or (:level %) 0))))
+                  (:skills ch))))))
+
 (def ^:dynamic *pet-modifier?*
   "True while a pet modifier's skill is summarized (a SkillSecondary_PetModifier's
   petSkillName): its area is \"+1 Meter Radius\" (Thermite Mine, b202a_head),
@@ -1082,7 +1103,10 @@
   ;; (u/print-line "effect-kv->string:" k)
   (let [v (lookup-and-resolve record k)
         kv [k v]]
-    (when-not (effect-ignore-fields k)
+    ;; "offensiveColdGlobal 1" marks Cold as one of the record's chance group
+    ;; (Iskandra's Balance, d021_relic); it is no stat of its own, and read as
+    ;; one it printed "1 Cold Damage"
+    (when-not (or (effect-ignore-fields k) (and (string? k) (str/ends-with? k "Global")))
       ;; Many effects only depends on a single own `kv` pair.
       ;; If a `k` can be located in the effect-string-map, we can easily turn this
       ;; `kv` pair into a string
@@ -1788,6 +1812,18 @@
                                  (str (yellow (n->str v)) " Target Maximum") :skip)
            nil)))
 
+     ;; a modifier's Target Maximum with no attack arc beside it is not said to
+     ;; a character with the skill's mastery: the Mythical Reaver's Claw's
+     ;; Cadence "+1 Target Maximum" (upgraded d011_sword, the one such
+     ;; modifier of 40 with a target number) is gone on the three Soldiers,
+     ;; TestNight, TestRetal and TestRetal2H, and there on the other nine;
+     ;; every modifier with an arc states it either way (Cadence "+60 Degree
+     ;; Attack Arc", "+2 Target Maximum" on b007a_axe, TestNight too)
+     (when (and *skill-modifier?* (= k "skillTargetNumber")
+                (not (some-> (lookup-and-resolve- record "skillTargetAngle") double pos?))
+                (own-mastery-skill? *modified-skill*))
+       :skip)
+
      ;; the same fields on a modifier are changes, signed: Necrotic Edge "+90
      ;; Degree Attack Arc", "+3 Target Maximum"; "+3 Onslaught Stacks"
      ;; BeamNumberMod and BeamAngleMod: Albrecht's Aether Ray "+1 Beam(s)",
@@ -1808,8 +1844,12 @@
 
      ;; a modifier that shortens a duration says nothing of it: Blade
      ;; Barrier's -1 on b304a_shield, the one such modifier, shows its
-     ;; recharge, conversion and recovery and no "-1 Second Duration"
-     (when (and *skill-modifier?* (= k "skillActiveDuration") (number? v) (neg? (double v)))
+     ;; recharge, conversion and recovery and no "-1 Second Duration" -- unless
+     ;; the skill is in one of the character's masteries: TestNight (Soldier
+     ;; and Nightblade) reads "-1 Second Duration" on all six b304 shields,
+     ;; the other eleven characters nothing
+     (when (and *skill-modifier?* (= k "skillActiveDuration") (number? v) (neg? (double v))
+                (not (own-mastery-skill? *modified-skill*)))
        :skip)
 
      ;; armour a granted skill gives is a bonus, signed like a modifier's:
@@ -1819,7 +1859,11 @@
      ;; its own plain, "812 Armor" -- 2,936 items in 21,662 tooltips
      (when (and (= k "defensiveProtection") (number? v) (pos? (double v)) (not *skill-modifier?*)
                 (or (re-find #"^Skill" (str (get record "Class")))
-                    (#{"ItemArtifact" "ItemRelic"} (str (get record "Class")))))
+                    (#{"ItemArtifact" "ItemRelic"} (str (get record "Class")))
+                    ;; and a pet bonus's: Mogdrogen's Ardor's buff gives its
+                    ;; pets "+200 Armor" (d113_relic), as every pet block's
+                    ;; armour of 21,662 tooltips is signed
+                    (str/ends-with? (str (get record "templateName")) "petbonus.tpl")))
        (with-ranges (str (yellow (str "+" (n->str v))) " Armor") (rng (range-of k))))
 
      ;; tagBonusManaAbs and tagBonusManaPercent, whole, a half rounded up as
@@ -2675,7 +2719,14 @@
                  (vector? (r hi-k)) (assoc hi-k (nth (r hi-k) (min j (dec (count (r hi-k)))))))
                r))))
        record
-       ["Physical" "Pierce" "Fire" "Cold" "Lightning" "Poison" "Life" "Aether" "Chaos" "Elemental"]))))
+       (cond-> ["Physical" "Pierce" "Fire" "Cold" "Lightning" "Poison" "Life" "Aether" "Chaos" "Elemental"]
+         ;; an orbiting projectile's leech too: Elemental Force at level 1 of
+         ;; [0 8] reads "8% of Attack Damage converted to Health" on Reign of
+         ;; Ice and Fire (d106_ring), its Fire the first entry's (3403 against
+         ;; d112_ring's 3844 at level 2, 170 to 192), on every test
+         ;; character; a weapon attack's and a spell's zero leech stay hidden
+         ;; (Chilling Claw d009_sword, Gutripper d009_gun2h)
+         (= "Skill_AttackProjectileOrbiting" (str (record "Class"))) (conj "LifeLeech"))))))
 
 (defn- calc-item-skill-level
   [record]
@@ -3023,7 +3074,10 @@
      (effect-kv->string record ["defensiveProtection" defensive-protection]))
    (when-let [physical-dmg (record "offensivePhysicalMin")]
      (effect-kv->string record ["offensivePhysicalMin" physical-dmg]))
-   (when-let [pierce-ratio (record "offensivePierceRatioMin")]
+   ;; armour piercing works on physical damage, and the game states it only
+   ;; beside some: Veilgorger (c303_gun2h), all Aether, has 75% in its record
+   ;; and no line, the one such weapon; 701 lines on weapons with Physical
+   (when-let [pierce-ratio (and (record "offensivePhysicalMin") (record "offensivePierceRatioMin"))]
      (effect-kv->string record ["offensivePierceRatioMin" pierce-ratio]))
    (->> record
         (filter #(str/starts-with? (key %) "offensiveBase"))

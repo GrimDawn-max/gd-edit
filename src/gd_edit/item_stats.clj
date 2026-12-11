@@ -384,11 +384,24 @@
                                    m
                                    (assoc m f (double (Math/round ^double (.get (.getField (class e) "value") e)))))))
                              {} entries)
+             ;; a flat damage pair's Max rolls as its Min plus the jittered
+             ;; spread between them, as on an item's own lines (stated-ranges):
+             ;; the upgraded Aethereach's 9-16 Aether reads [(8-14)-(10-18)],
+             ;; the Fiendmaster Raiment's 8-16 Chaos [(7-14)-(9-18)], where a
+             ;; Max jittered alone gave 13 and 19; the upgraded Wrath of
+             ;; Kyzogg's 10-26 Chaos [(8-21)-(12-31)] reads the same either way
              :ranges (apply merge-with (fn [[a b] [c d]] [(+ a c) (+ b d)])
                             (for [[pet j] sources]
-                              (into {} (for [[k v] pet
-                                             :when (and (string? k) (number? v) (pos? (double v)))]
-                                         [k (range-of k (double v) j)]))))
+                              (let [num (fn [f] (let [x (get pet f)] (when (number? x) (double x))))]
+                                (into {} (for [[k v] pet
+                                               :when (and (string? k) (number? v) (pos? (double v)))]
+                                           (let [mn (when (re-find #"^offensive\w+Max$" k)
+                                                      (num (str (subs k 0 (- (count k) 3)) "Min")))]
+                                             (if (and mn (pos? mn) (pos? (double j)))
+                                               (let [[a b] (range-of (str (subs k 0 (- (count k) 3)) "Min") mn j)
+                                                     s (long (* (max 0.0 (- (double v) mn)) (double j) 0.01))]
+                                                 [k [(+ a (- (double v) mn) (- s)) (+ b (- (double v) mn) s)]])
+                                               [k (range-of k (double v) j)])))))))
              :record (apply merge (map first (reverse sources)))})))
       (catch Throwable _
         nil))))
