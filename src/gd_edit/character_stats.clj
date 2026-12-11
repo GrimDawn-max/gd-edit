@@ -220,7 +220,7 @@
 ;; for items in the bag as well as worn. The item itself is not counted: the
 ;; game does not treat a bagged item as worn for this.
 
-(def ^:private damage-bonus-fields
+(def damage-bonus-fields
   (vec (concat
         (for [t ["Physical" "Pierce" "Fire" "Cold" "Lightning" "Poison" "Life" "Aether" "Chaos" "Elemental"]]
           (str "offensive" t "Modifier"))
@@ -606,28 +606,88 @@
     (let [c (get (:values source) (str stem "Chance"))]
       (if (and (number? c) (< 0.0 (double c) 100.0)) (/ (double c) 100.0) 1.0))))
 
+;; A granted skill's own bonuses raise its weapon share too ("133% Main Hand
+;; Damage" of Touch of Chaos, with its 40% Chance of +320% to All Damage),
+;; counted as on its own damage: at their chance, a charged attack's at its
+;; top charge. On TestRetal and TestCabal, who convert nothing, every such
+;; figure is exact. Damage a conversion made takes the skill's bonus to the
+;; type it was, not the one it became: TestNight turns all its Physical to
+;; Acid, and Belgothian's Strikes' +110% Physical makes its 132% 19914 -
+;; 22116 in game, which counting the bonus by the new type leaves at 19559 -
+;; 21689. Not explained: on characters that convert only part of a type
+;; (TestRolls2 21.5% Physical and 29.8% Fire to Chaos, TestLow64 28% Physical
+;; to Fire) the game's figures sit below these, by up to 2% (Touch of Chaos
+;; on TestRolls2 7855 - 9778 against 7996 - 9946); no split of the bonus by
+;; type, by source or by conversion fits all four skills measured.
+
+(def ^:dynamic *own-by-origin*
+  "Whether converted damage takes a skill's own bonus to the type it was
+  (true; false counts it by the type it became, for comparison)."
+  true)
+
+(defn- own-bonus-fields
+  "The bonus fields that raise damage of type `t` (a hit's, or `dot?`), as
+  skill-damage-parts counts them."
+  [t dot?]
+  (cond-> [(if dot? (str "offensiveSlow" t "Modifier") (str "offensive" t "Modifier"))
+           "offensiveTotalDamageModifier"]
+    (and (not dot?) (#{"Fire" "Cold" "Lightning"} t)) (conj "offensiveElementalModifier")))
+
+(defn- with-own-conversions
+  "The character's conversions `conv` with a skill's own `own` ({in {out
+  fraction}}) taking their share first: Sacred Strike's 100% Physical to
+  Elemental leaves nothing for TestRolls2's 21.5% Physical to Chaos -- its
+  350% is 19554 - 24414 in game, and 19948 - 24930 with the two scaled
+  together -- and the character's own conversions share what is left."
+  [conv own]
+  (reduce (fn [conv [in outs]]
+            (let [taken (min 1.0 (reduce + 0.0 (vals outs)))
+                  scale (if (pos? (reduce + 0.0 (vals outs))) (/ taken (reduce + 0.0 (vals outs))) 0.0)
+                  left (- 1.0 taken)]
+              (assoc conv in (merge-with + (into {} (for [[o p] (get conv in)] [o (* p left)]))
+                                         (into {} (for [[o p] outs] [o (* p scale)]))))))
+          conv own))
+
 (defn weapon-damage
   "{:main [lo hi] :off [lo hi] :off-fixed x} -- the damage of one attack with
   each hand, as the game states it; :off is nil with nothing in the off hand.
   :off-fixed is the part of the off hand's figure a skill's percentage does not
-  raise (the converted share of its 1 Physical), zero otherwise. `extra`,
-  {field pct}, is added to the character's bonuses: a skill's own. See above."
+  raise (the converted share of its 1 Physical), zero otherwise. `own` is what
+  a granted skill brings to its own attack: {:bonuses {field pct}
+  :conversions {in {out fraction}}}. See above, and own-bonus notes below."
   ([character] (weapon-damage character nil))
-  ([character extra]
-  (let [bonuses (cond-> (damage-bonuses character)
-                  (seq extra) (update :totals #(merge-with + % extra)))
-        conv (conversions character)
+  ([character own]
+  (let [plain (damage-bonuses character)
+        bonuses (cond-> plain
+                  (seq (:bonuses own)) (update :totals #(merge-with + % (:bonuses own))))
+        conv (cond-> (conversions character)
+               (seq (:conversions own)) (with-own-conversions (:conversions own)))
         hands (res/weapon-hands character)
         sources (concat (for [[_ srcs] (res/stat-sources character), s srcs] s)
                         (held-weapon-sources hands))
-        factor (fn [t dot?] (or (skill-damage-factor bonuses (constantly nil) t dot?) 1.0))
+        ;; With a skill's own bonuses, damage a conversion made is kept apart
+        ;; as "Type|Origin": it takes the skill's own bonus to the type it
+        ;; was, not the one it became (see own-bonus-fields)
+        tagged? (and *own-by-origin* (seq (:bonuses own)))
+        base-type (fn [t] (first (str/split t #"\|")))
+        origin (fn [t] (second (str/split t #"\|")))
+        tag (fn [o t] (if tagged? (str o "|" (or (origin t) t)) o))
+        factor (fn [t dot?]
+                 (or (if-let [o (origin t)]
+                       (when-let [f (skill-damage-factor plain (constantly nil) (base-type t) dot?)]
+                         (+ f (/ (reduce + 0.0 (for [fld (own-bonus-fields o dot?)
+                                                     :let [v (get (:bonuses own) fld)] :when (number? v)]
+                                                 (double v)))
+                                 100.0)))
+                       (skill-damage-factor bonuses (constantly nil) t dot?))
+                     1.0))
         ;; type -> [lo hi], each type's share moved by the character's conversions
         convert (fn [m dot?]
                   (reduce (fn [acc [t r]]
-                            (let [outs (cond->> (get conv t {})
+                            (let [outs (cond->> (get conv (base-type t) {})
                                          dot? (into {} (filter (comp dot-of-hit key))))
                                   kept (- 1.0 (reduce + 0.0 (vals outs)))]
-                              (reduce (fn [acc [o p]] (update acc o (fnil #(mapv + % (mapv (partial * p) r)) [0.0 0.0])))
+                              (reduce (fn [acc [o p]] (update acc (tag o t) (fnil #(mapv + % (mapv (partial * p) r)) [0.0 0.0])))
                                       (update acc t (fnil #(mapv + % (mapv (partial * kept) r)) [0.0 0.0]))
                                       outs)))
                           {} m))
@@ -679,9 +739,14 @@
                 ;; and its sheet's Fire 267 - 283 and Cold 283 - 300 are a third
                 ;; of that each on top of a third of its 26 Elemental
                 thirds (fn [m]
-                         (let [e (mapv #(/ % 3.0) (get m "Elemental" [0.0 0.0]))]
-                           (reduce #(update %1 %2 (fnil (fn [r] (mapv + r e)) [0.0 0.0])) (dissoc m "Elemental")
-                                   ["Fire" "Cold" "Lightning"])))
+                         (reduce (fn [m k]
+                                   (if (= "Elemental" (base-type k))
+                                     (let [e (mapv #(/ % 3.0) (get m k))
+                                           sfx (if-let [o (origin k)] (str "|" o) "")]
+                                       (reduce #(update %1 (str %2 sfx) (fnil (fn [r] (mapv + r e)) [0.0 0.0])) (dissoc m k)
+                                               ["Fire" "Cold" "Lightning"]))
+                                     m))
+                                 m (keys m)))
                 ;; Elemental's own conversion comes first, then its thirds
                 ;; convert as Fire, Cold and Lightning do. TestArcane's 72
                 ;; Elemental at 90.5% Elemental -> Aether leaves 6.85, and its
@@ -693,7 +758,7 @@
                            kept (- 1.0 (reduce + 0.0 (vals outs)))]
                        (thirds (reduce (fn [m t]
                                          (let [r (get m t [0.0 0.0])]
-                                           (reduce (fn [m [o p]] (update m o (fnil #(mapv + % (mapv (partial * p) r)) [0.0 0.0])))
+                                           (reduce (fn [m [o p]] (update m (tag o t) (fnil #(mapv + % (mapv (partial * p) r)) [0.0 0.0])))
                                                    (assoc m t (mapv (partial * kept) r))
                                                    outs)))
                                        hits ["Elemental" "Fire" "Cold" "Lightning"])))
@@ -731,6 +796,17 @@
             ;; 100% (10% 1680 - 3576 against 1683 - 3579, 125% 37 short),
             ;; TestRetal2H's and TestLow30's at their own Physical bonus
             two-handed? (mapv + [kept kept] (one-hand :off)))
+     ;; an off hand that does not attack -- nothing in it, or a caster
+     ;; off-hand -- struck with all the same: a shield slam's "300% Main Hand
+     ;; Damage" on a character with no shield is the bare off hand's, its fist
+     ;; and everything worn but the main hand's weapon and its relic. The
+     ;; Myrmidon Visor's Myrmidon Strike reads 19386 - 21505 on TestShield
+     ;; (nothing in the off hand) and 459 - 503 on TestCabal (a caster
+     ;; off-hand), its main hand being 27327 - 41639 and 728 - 1018; the
+     ;; converted share of the fist is added as it is, as on a shield
+     ;; (TestFocus's 25% Physical to Lightning, 9 at 300% and at 360% alike)
+     :off-bare (when-not (or attacks? two-handed?) (mapv + [kept kept] (one-hand :off)))
+     :off-bare-fixed moved
      :two-handed? two-handed?
      :off-fixed (if (and (:off hands) (or attacks? two-handed?)) moved 0.0)
      ;; with a weapon in each hand, a skill that does not strike with a
