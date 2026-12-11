@@ -1637,17 +1637,20 @@
                                    ;; Arcane Aura's +120% All Retaliation (Aura of
                                    ;; Censure, d111_medal) makes TestRetal's 3%
                                    ;; 4829 - 5245, not the 4553 - 4944 of its
-                                   ;; retaliation alone
+                                   ;; retaliation alone. They go in before the
+                                   ;; conversions and shrink with them: see
+                                   ;; retaliation-range
                                    (let [counted? (contains? (:counted *skill-damage*) (:recordname record))
-                                         all (if counted? 0.0 (or (num "retaliationTotalDamageModifier") 0.0))
-                                         parts (update parts :parts
-                                                       (fn [ps] (into {} (for [[t [lo hi f]] ps]
-                                                                           [t [lo hi (+ f (/ (+ all (if counted? 0.0 (or (num (str "retaliation" t "Modifier")) 0.0)))
-                                                                                             100.0))]]))))]
+                                         mods (when-not counted?
+                                                (into {} (keep (fn [[k f]] (when-let [x (num f)] [k x]))
+                                                               (cons ["All" "retaliationTotalDamageModifier"]
+                                                                     (for [t (keys (:parts parts))]
+                                                                       [t (str "retaliation" t "Modifier")])))))]
                                      (character-stats/retaliation-range
                                       parts (when (string? (get record "conversionInType"))
                                               [(get record "conversionInType") (get record "conversionOutType")
-                                               (lookup-and-resolve- record "conversionPercentage")])))
+                                               (lookup-and-resolve- record "conversionPercentage")])
+                                      mods))
                                    (:retaliation *skill-damage*))]
                 (when (pos? hi)
                   (format " (%d - %d)" (Math/round (* lo (/ (double v) 100.0)))

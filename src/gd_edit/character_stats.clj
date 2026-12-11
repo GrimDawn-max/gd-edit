@@ -306,8 +306,21 @@
   conversion, `skill-conv` [from to pct], ahead of the character's: Righteous Fervor's modifier
   on Blacksteel Gauntlets (100% Fire to Physical) states TestRetal's 4% as
   6111 - 6632, its Fire Retaliation at the +1836% of Physical, not the +1576%
-  of Fire -- the 6071 - 6592 of every other 4% on that character."
-  [{:keys [parts conversions]} & [[from to pct]]]
+  of Fire -- the 6071 - 6592 of every other 4% on that character.
+
+  `skill-mods` {type pct} are the skill's own retaliation bonuses (\"All\"
+  for All Retaliation). The game (Skill::CollectRetaliationDamage) adds
+  them to the flat retaliation BEFORE any conversion, and a conversion
+  scales an attribute's bonus with its damage
+  (CombatAttributeAccumulator::ConvertDamage calls ScaleDamage and
+  ScaleModifiers alike): what stays keeps the bonus times the share that
+  stays, each converted part the bonus times its own share, and an
+  Elemental part a third of that on each of Fire, Cold and Lightning. The
+  character's bonuses come afterwards and count in full. So Unleash the
+  Arcane's +120% on TestRolls2, whose ring turns 29.8% of its 1107 Fire
+  into Chaos, is worth 1.2 x (0.702^2 + 0.298^2) a point of Fire, and its 3%
+  reads 157, not the 174 of the full +120%."
+  [{:keys [parts conversions]} & [[from to pct] skill-mods]]
   (let [skill (when (and (string? from) (string? to) (number? pct) (contains? parts to))
                 {from {to (/ (double pct) 100.0)}})
         ;; Elemental is a third each of Fire, Cold and Lightning and is raised
@@ -327,16 +340,39 @@
         ;; character turns all its own Physical into Lightning and Elemental;
         ;; and Blitz's 100% Physical to Cold on Ulgrim's medal states 58228 -
         ;; 123469 at 36%, the 911 Physical at Cold's 16.9
-        end (fn [i] (let [raw (into {} (for [[t v] parts] [t (nth v i)]))
-                          moved (if skill
-                                  (let [[[from outs]] (seq skill)
-                                        x (get raw from 0.0)]
-                                    {:left (assoc raw from (* x (- 1.0 (reduce + 0.0 (vals outs)))))
-                                     :out (into {} (for [[o f] outs] [o (* x f)]))})
-                                  {:left raw :out {}})
-                          amounts (merge-with + (convert (:left moved) conversions) (:out moved))]
-                      (reduce + 0.0 (for [[t x] amounts]
-                                      (* x (factor t))))))]
+        ;; pieces {:t type :x amount :m skill bonus % :done converted-already}
+        own-mod (fn [t] (+ (double (get skill-mods "All" 0.0)) (double (get skill-mods t 0.0))))
+        split (fn [{:keys [t x m]} outs]
+                (let [kept (- 1.0 (reduce + 0.0 (vals outs)))]
+                  (concat
+                   (when (pos? kept) [{:t t :x (* x kept) :m (* m kept)}])
+                   (for [[o f] outs
+                         :when (pos? f)
+                         [o' share] (if (= o "Elemental")
+                                      (for [e ["Fire" "Cold" "Lightning"]] [e (/ f 3.0)])
+                                      [[o f]])]
+                     {:t o' :x (* x share) :m (* m share) :done true}))))
+        ;; a conversion of Elemental also takes Fire, Cold and Lightning
+        ;; (ConvertDamage matches types 5-8 but Poison to Elemental's): TestArcane's
+        ;; axes turn 90.5% of Elemental into Aether, and so of its Fire and
+        ;; Lightning Retaliation, which shows only once the skill's bonus is in
+        takes? (fn [in t] (or (= in t) (and (= in "Elemental") (#{"Fire" "Cold" "Lightning"} t))))
+        convert-all (fn [pieces conv]
+                      (reduce (fn [ps in]
+                                (mapcat #(if (and (not (:done %)) (takes? in (:t %)))
+                                           (split % (get conv in))
+                                           [%])
+                                        ps))
+                              pieces
+                              ;; a type's own conversion before Elemental's
+                              (sort-by #(if (= % "Elemental") 1 0) (keys conv))))
+        end (fn [i] (let [pieces (for [[t v] parts :let [x (nth v i)] :when (not (zero? x))]
+                                   {:t t :x x :m (own-mod t)})
+                          pieces (cond-> pieces skill (convert-all skill))
+                          ;; what the skill moved is not converted again
+                          pieces (convert-all pieces conversions)]
+                      (reduce + 0.0 (for [{:keys [t x m]} pieces]
+                                      (* x (+ (factor t) (/ m 100.0)))))))]
     [(end 0) (end 1)]))
 
 (defn- retaliation-factors
