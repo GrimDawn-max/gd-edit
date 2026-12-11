@@ -42,6 +42,12 @@ An item that may need a new seed costs a full search of every seed, about
 fifteen seconds, so a character made with `--max-rolls` takes a few minutes.
 Items the engine change does not touch are checked in a moment.
 
+The screen lists only the items with something to say: still the best roll, no
+longer the best roll, or one that needs you. Items with nothing that rolls,
+items the engine change does not touch, and items that were never a gd-edit
+best roll are checked but not listed. Every item, listed or not, is in the
+report written beside the save (see [the report](#the-report)).
+
 ## An example
 
 This is a real run on a test character made with `make-char --max-rolls`.
@@ -52,16 +58,10 @@ which is what `find-seed` would have given them before the correction:
 > update-char
 
 Checking TestUpdateChar...
-  [1/47] Mythical Mask of Infernal Truth -- the engine change does not touch it
-  [2/47] Conduit of Destructive Whispers -- the engine change does not touch it
-  ...
   [14/47] Runecarver's Bloodbound Defender of the Void -- still the best roll
-  [15/47] Aether Crystal -- nothing on it rolls
-  ...
   [42/47] Thunderstruck Preserver War Axe -- no longer the best roll
   [43/47] Sapping Preserver Crest -- no longer the best roll
   [44/47] Mythical Demonslayer's Life-Ender -- no longer the best roll
-  ...
 
 3 items no longer roll as high as they can:
 
@@ -122,11 +122,11 @@ total, "189 Electrocute Damage over 3 Seconds", as in game.
 Answer anything but `y` and nothing is changed. The items are still listed in
 the report.
 
-Run it again and it reads its own log, so it knows those items are done:
+Run it again and it reads its own log, so it knows those items are done. They
+are no longer listed on screen; the report shows each as "already chosen with
+the current engine":
 
 ```
-  [42/47] Thunderstruck Preserver War Axe -- already chosen with the current engine
-  ...
 TestUpdateChar: 47 items checked -- nothing to change.
 ```
 
@@ -156,8 +156,7 @@ There are two kinds of item `update-char` lists but does not change:
   gd-edit kept a log. Changing it might replace an item you are happy with, so it
   is only reported.
 
-Both go in a report file beside the save, named
-`gd-edit-update-char-<date>.txt`. Each item comes with the steps to make it
+Both go in the report (below). Each item comes with the steps to make it
 again. A sample entry (the item and its minimum are made up):
 
 ```
@@ -174,6 +173,21 @@ These need you. gd-edit did not change them.
        one?" -- nothing needs creating, the item you have just needs that seed.
     5. set inventory-sacks/0/inventory-items/3/seed <the seed>
     6. write
+```
+
+## The report
+
+Each run writes a report beside the save, named
+`gd-edit-update-char-<date>.txt`. It says what was changed, lists the items that
+need you with their steps, and ends with every item checked and what was found
+for it -- including the ones the screen leaves out:
+
+```
+Every item checked:
+  Mythical Mask of Infernal Truth -- equipped (slot 0) -- the engine change does not touch it
+  Aether Crystal -- main bag -- nothing on it rolls
+  Thunderstruck Preserver War Axe -- bag 1 -- no longer the best roll
+  ...
 ```
 
 ## Undoing it

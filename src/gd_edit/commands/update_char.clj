@@ -124,6 +124,12 @@
    :manual      "no longer meets its find-seed minimums"
    :uncertain   "rolls high, but not provably a gd-edit roll"})
 
+(def quiet-statuses
+  "Results the screen leaves out, because they ask nothing of anyone: nothing
+  rolls, the engine change cannot reach it, it was not a gd-edit best roll, or
+  the current engine already chose it. The report lists them with the rest."
+  #{:no-rolls :unaffected :not-best :up-to-date})
+
 ;; ------------------------------------------------------------- analysis
 
 (defn analyse-character
@@ -257,6 +263,9 @@
                                   (manual-steps r)
                                   [""]))
                         manual)))
+      ["Every item checked:"]
+      (for [r results]
+        (format "  %s -- %s -- %s" (:name r) (location (:path r)) (status-words (:status r))))
       [""]))))
 
 (defn write-report!
@@ -298,8 +307,7 @@
               (apply change-log/record! :update-char item (mapcat identity extra))))
         saved (when applied? (save! updated))
         final (or saved updated character)
-        report (when (or (seq affected) (some #(#{:manual :uncertain} (:status %)) results))
-                 (write-report! final results (boolean applied?)))]
+        report (write-report! final results (boolean applied?))]
     {:character final :results results :applied? (boolean applied?) :report-file report}))
 
 ;; ---------------------------------------------------------------- screen
@@ -307,13 +315,14 @@
 (defn- prompt [text] (str/trim (or (jl/readline text) "")))
 
 (defn- print-progress [i n nm r]
-  (u/print-line (format "  [%d/%d] %s -- %s" i n nm
-                        (let [w (status-words (:status r))]
-                          (case (:status r)
-                            :affected (yellow w)
-                            (:manual :uncertain) (red w)
-                            (:still-best :still-meets) (green w)
-                            w)))))
+  (when-not (quiet-statuses (:status r))
+    (u/print-line (format "  [%d/%d] %s -- %s" i n nm
+                          (let [w (status-words (:status r))]
+                            (case (:status r)
+                              :affected (yellow w)
+                              (:manual :uncertain) (red w)
+                              (:still-best :still-meets) (green w)
+                              w))))))
 
 (defn- confirm-on-screen [affected]
   (u/print-line)
@@ -340,7 +349,7 @@
     (when (and (seq (by :affected)) (not applied?))
       (u/print-line (yellow "Nothing was changed.")))
     (when report-file
-      (u/print-line "Report written to:")
+      (u/print-line "Every item checked, and what was found, is in the report:")
       (u/print-indent 1)
       (u/print-line (yellow (str report-file))))))
 
