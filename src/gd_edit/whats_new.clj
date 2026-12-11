@@ -25,8 +25,21 @@
   "What each version added, newest first.
 
   Only the newest is ever shown -- see `since`."
-  [{:version "0.2.667"
-    ;; Set to this branch's count; reset it when the release is cut (RELEASING.md).
+  [{:version "0.2.673"
+    ;; Released the same day as 0.2.667, and only the newest entry is shown, so
+    ;; this one repeats 0.2.667's headline items for anyone who skipped it.
+    :items ["NEW command refresh-char: offers each piece of gear on a character --"
+            "  drops included -- its best roll, one item at a time, and changes only"
+            "  the ones you agree to. refresh-char all checks every character"
+            "From 0.2.667, in case you missed it:"
+            "NEW command update-char: an improved seed engine has been built. This"
+            "  command checks items made with make-char --max-rolls or find-seed,"
+            "  shows which no longer have the best roll, and fixes them if you agree"
+            "NEW gd-edit-changes.log beside each save lists the items gd-edit made"
+            "  or changed, so update-char knows which items it chose the seed for"
+            "item values and descriptions now match the game more closely -- see"
+            "  the 0.2.667 release notes"]}
+   {:version "0.2.667"
     :items ["NEW command update-char: an improved seed engine has been built. This"
             "  command checks items made with make-char --max-rolls or find-seed,"
             "  shows which no longer have the best roll, and fixes them if you agree"
