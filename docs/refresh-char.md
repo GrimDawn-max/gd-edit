@@ -35,10 +35,11 @@ is searched once.
 
 ## Choosing item by item
 
-The screen lists each item as **already the best roll** or **can roll higher**.
-Items with nothing that rolls (relics, components, potions) are checked but not
-listed. Then each item that can roll higher is shown with its stats now and at
-its best, and how far each is towards the top of every range:
+The screen lists only the items that **can roll higher**. Items already at their
+best roll, and items with nothing that rolls (relics, components, potions), are
+checked but not listed; the last line counts them, and the report lists every
+item. Then each item that can roll higher is shown with its stats now and at its
+best, and how far each is towards the top of every range:
 
 ```
   Thunderstruck Preserver War Axe -- bag 1

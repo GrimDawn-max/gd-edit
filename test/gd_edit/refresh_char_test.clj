@@ -36,7 +36,9 @@
     (is (= "X: 4 items checked -- 1 given their best seed, 1 left as they were, 1 already the best roll, 1 with nothing that rolls."
            (rc/counts-line "X" rs [(first rs)])))
     (is (= "X: 4 items checked -- 2 left as they were, 1 already the best roll, 1 with nothing that rolls."
-           (rc/counts-line "X" rs [])))))
+           (rc/counts-line "X" rs [])))
+    (is (= "X: 2 items checked -- every item that rolls already has its best roll."
+           (rc/counts-line "X" (drop 2 rs) [])))))
 
 ;; ------------------------------------------------------- game-data dependent
 

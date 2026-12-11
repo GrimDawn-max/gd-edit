@@ -29,8 +29,10 @@
    :improvable "can roll higher"})
 
 (def quiet-statuses
-  "Results the screen leaves out; the report lists them with the rest."
-  #{:no-rolls})
+  "Results the screen leaves out: the command is for improving items, so only
+  the ones that can roll higher are listed. The summary line counts the rest,
+  and the report lists every item."
+  #{:no-rolls :best})
 
 (defn- pct [x] (format "%d%%" (Math/round (* 100.0 (double x)))))
 
@@ -82,7 +84,10 @@
                        (when (seq (by :best)) (format "%d already the best roll" (count (by :best))))
                        (when (seq (by :no-rolls)) (format "%d with nothing that rolls" (count (by :no-rolls))))])]
     (format "%s: %d items checked -- %s." character-name (count results)
-            (if (seq parts) (str/join ", " parts) "nothing to check"))))
+            (cond
+              (zero? improvable) "every item that rolls already has its best roll"
+              (seq parts) (str/join ", " parts)
+              :else "nothing to check"))))
 
 (defn report-text
   [character results changed]
