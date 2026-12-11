@@ -156,14 +156,24 @@
 
 (defn- prompt [text] (str/trim (or (jl/readline text) "")))
 
-(defn- print-progress [i n nm r]
+(def ^:private counter-width 40)
+
+(defn- clear-counter []
+  (u/print- (str "\r" (apply str (repeat counter-width " ")) "\r"))
+  (flush))
+
+(defn- print-progress
+  "A count that updates in place, so a long run shows it is working without
+  filling the screen. An item that can roll higher is printed on its own line
+  above it."
+  [i n nm r]
   (when-not (quiet-statuses (:status r))
-    (u/print-line (format "  [%d/%d] %s -- %s" i n nm
-                          (let [w (status-words (:status r))]
-                            (case (:status r)
-                              :improvable (yellow w)
-                              :best (green w)
-                              w))))))
+    (clear-counter)
+    (u/print-line (format "  [%d/%d] %s -- %s" i n nm (yellow (status-words (:status r))))))
+  (if (= i n)
+    (clear-counter)
+    (do (u/print- (format "\r  checked %d of %d..." i n))
+        (flush))))
 
 (defn- choose-on-screen
   "Show each item that could roll higher and ask about it. y takes it, n leaves
