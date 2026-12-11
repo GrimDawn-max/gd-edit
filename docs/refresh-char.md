@@ -30,7 +30,7 @@ It checks every item the character is wearing, carrying in its bags and keeping
 in its personal stash. The shared transfer stash is not checked.
 
 Every item that rolls needs a full search of every seed, about fifteen seconds,
-so a geared character takes several minutes. An item that appears more than once
+so a geared character can take up to 10 minutes. An item that appears more than once
 is searched once.
 
 ## Choosing item by item

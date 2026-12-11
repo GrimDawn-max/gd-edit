@@ -220,7 +220,7 @@
     (u/print-line (yellow (str report-file)))))
 
 (defn- run-loaded! []
-  (u/print-line (format "Checking %s..." (:character-name @globals/character)))
+  (u/print-line (format "Checking %s... this may take up to 10 minutes" (:character-name @globals/character)))
   (let [out (refresh-character! @globals/character
                                 {:choose choose-on-screen
                                  :progress print-progress
@@ -235,7 +235,7 @@
         character (assoc character :meta-character-loaded-from gdc-path)
         folder (.getName (.getParentFile (io/file gdc-path)))]
     (u/print-line)
-    (u/print-line (format "Checking %s..." (:character-name character)))
+    (u/print-line (format "Checking %s... this may take up to 10 minutes" (:character-name character)))
     (if (not= folder (str "_" (:character-name character)))
       ;; `write` would rename the folder to match the name; doing that to a
       ;; character nobody loaded would be a surprise, so it is left to them.
