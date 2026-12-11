@@ -614,11 +614,22 @@
 ;; type it was, not the one it became: TestNight turns all its Physical to
 ;; Acid, and Belgothian's Strikes' +110% Physical makes its 132% 19914 -
 ;; 22116 in game, which counting the bonus by the new type leaves at 19559 -
-;; 21689. Not explained: on characters that convert only part of a type
-;; (TestRolls2 21.5% Physical and 29.8% Fire to Chaos, TestLow64 28% Physical
-;; to Fire) the game's figures sit below these, by up to 2% (Touch of Chaos
-;; on TestRolls2 7855 - 9778 against 7996 - 9946); no split of the bonus by
-;; type, by source or by conversion fits all four skills measured.
+;; 21689.
+;;
+;; Where a conversion takes only part of a type, the skill's bonus is split
+;; with the damage: each share keeps that fraction of the bonus as well as of
+;; the damage, so a type converted p to one other type is raised by its own
+;; bonus at (1-p)^2 + p^2 of its damage, and Elemental made by a conversion
+;; is three shares of p/3. TestLow64 turns 28.4% of its Physical to Fire, and
+;; Belgothian's Strikes' +126.5% Physical raises its Physical at 0.593 of the
+;; whole (132% 3699 - 5070 in game, 3853 - 5300 with the full bonus);
+;; TestRetal2H's 80.8% to Lightning and 19.2% to Elemental give 0.665
+;; (33846 - 40931). Measured on four skills (Belgothian's Strikes, Touch of
+;; Chaos, Beronath's Fury, Shadow Strike) on twelve characters: 43 of the 46
+;; figures exact, where the full bonus left those of the five characters
+;; converting part of a type up to 4% high. Off by
+;; one on TestInquis, whose conversions chain (Chaos to Life to Poison), and
+;; TestArcane's Shadow Strike 8 short, as it was before.
 
 (def ^:dynamic *own-by-origin*
   "Whether converted damage takes a skill's own bonus to the type it was
@@ -672,22 +683,25 @@
         base-type (fn [t] (first (str/split t #"\|")))
         origin (fn [t] (second (str/split t #"\|")))
         tag (fn [o t] (if tagged? (str o "|" (or (origin t) t)) o))
+        ;; with own bonuses, each type is raised by the character's alone
+        ;; here; the skill's own share is added apart (own-raised, below)
         factor (fn [t dot?]
-                 (or (if-let [o (origin t)]
-                       (when-let [f (skill-damage-factor plain (constantly nil) (base-type t) dot?)]
-                         (+ f (/ (reduce + 0.0 (for [fld (own-bonus-fields o dot?)
-                                                     :let [v (get (:bonuses own) fld)] :when (number? v)]
-                                                 (double v)))
-                                 100.0)))
-                       (skill-damage-factor bonuses (constantly nil) t dot?))
+                 (or (skill-damage-factor (if tagged? plain bonuses) (constantly nil) (base-type t) dot?)
                      1.0))
         ;; type -> [lo hi], each type's share moved by the character's conversions
-        convert (fn [m dot?]
+        ;; a conversion's fraction `p` to `o`, for damage (e 1) or for a
+        ;; skill's own bonus share (e 2: the bonus splits as the damage does,
+        ;; and Elemental made by a conversion is three conversions of p/3)
+        share (fn [p o e]
+                (cond (= e 1) p
+                      (= o "Elemental") (/ (* p p) 3.0)
+                      :else (* p p)))
+        convert (fn [m dot? e]
                   (reduce (fn [acc [t r]]
                             (let [outs (cond->> (get conv (base-type t) {})
                                          dot? (into {} (filter (comp dot-of-hit key))))
-                                  kept (- 1.0 (reduce + 0.0 (vals outs)))]
-                              (reduce (fn [acc [o p]] (update acc (tag o t) (fnil #(mapv + % (mapv (partial * p) r)) [0.0 0.0])))
+                                  kept (Math/pow (- 1.0 (reduce + 0.0 (vals outs))) e)]
+                              (reduce (fn [acc [o p]] (update acc (tag o t) (fnil #(mapv + % (mapv (partial * (share p o e)) r)) [0.0 0.0])))
                                       (update acc t (fnil #(mapv + % (mapv (partial * kept) r)) [0.0 0.0]))
                                       outs)))
                           {} m))
@@ -738,15 +752,19 @@
                 ;; of Resonance move 19% of its 234-256 Physical to Elemental,
                 ;; and its sheet's Fire 267 - 283 and Cold 283 - 300 are a third
                 ;; of that each on top of a third of its 26 Elemental
-                thirds (fn [m]
-                         (reduce (fn [m k]
-                                   (if (= "Elemental" (base-type k))
-                                     (let [e (mapv #(/ % 3.0) (get m k))
-                                           sfx (if-let [o (origin k)] (str "|" o) "")]
-                                       (reduce #(update %1 (str %2 sfx) (fnil (fn [r] (mapv + r e)) [0.0 0.0])) (dissoc m k)
-                                               ["Fire" "Cold" "Lightning"]))
-                                     m))
-                                 m (keys m)))
+                ;; `e` below is 1 for damage and 2 for a skill's own bonus
+                ;; share, which a conversion splits as it splits the damage
+                ;; (see the note above weapon-damage)
+                thirds (fn [m e]
+                         (let [d 3.0]
+                           (reduce (fn [m k]
+                                     (if (= "Elemental" (base-type k))
+                                       (let [x (mapv #(/ % d) (get m k))
+                                             sfx (if-let [o (origin k)] (str "|" o) "")]
+                                         (reduce #(update %1 (str %2 sfx) (fnil (fn [r] (mapv + r x)) [0.0 0.0])) (dissoc m k)
+                                                 ["Fire" "Cold" "Lightning"]))
+                                       m))
+                                   m (keys m))))
                 ;; Elemental's own conversion comes first, then its thirds
                 ;; convert as Fire, Cold and Lightning do. TestArcane's 72
                 ;; Elemental at 90.5% Elemental -> Aether leaves 6.85, and its
@@ -754,31 +772,54 @@
                 ;; Cold 46 - 53 is that 0.47 and a third of the 9.9% of its
                 ;; axe's 122-142 Physical that turns Elemental, which converts
                 ;; no further
-                hits (let [outs (dissoc (get conv "Elemental" {}) "Elemental")
-                           kept (- 1.0 (reduce + 0.0 (vals outs)))]
-                       (thirds (reduce (fn [m t]
-                                         (let [r (get m t [0.0 0.0])]
-                                           (reduce (fn [m [o p]] (update m (tag o t) (fnil #(mapv + % (mapv (partial * p) r)) [0.0 0.0])))
-                                                   (assoc m t (mapv (partial * kept) r))
-                                                   outs)))
-                                       hits ["Elemental" "Fire" "Cold" "Lightning"])))
-                raised (fn [m dot?] (reduce (fn [acc [t r]] (mapv + acc (mapv (partial * (factor t dot?)) r))) [0.0 0.0] m))
-                dots (into {} (for [t dot-types] [t (sum (str "offensiveSlow" t))]))
+                elemental-first (fn [m e]
+                                  (let [outs (dissoc (get conv "Elemental" {}) "Elemental")
+                                        kept (Math/pow (- 1.0 (reduce + 0.0 (vals outs))) e)]
+                                    (thirds (reduce (fn [m t]
+                                                      (let [r (get m t [0.0 0.0])]
+                                                        (reduce (fn [m [o p]] (update m (tag o t) (fnil #(mapv + % (mapv (partial * (share p o e)) r)) [0.0 0.0])))
+                                                                (assoc m t (mapv (partial * kept) r))
+                                                                outs)))
+                                                    m ["Elemental" "Fire" "Cold" "Lightning"])
+                                            e)))
+                dots0 (into {} (for [t dot-types] [t (sum (str "offensiveSlow" t))]))
                 ;; a conversion moves the type's damage over time too: TestNight's
                 ;; 100% Physical -> Acid makes its 37-48 Internal Trauma Poison,
                 ;; and its sheet's Poison 2777 - 3057 is (72 + 37-48) x 25.47
-                dots (thirds (merge (select-keys dots ["Bleeding"]) (convert (dissoc dots "Bleeding") true)))]
-            (mapv + (raised (thirds (convert hits false)) false) (raised dots true))))
+                dots-of (fn [e] (thirds (merge (select-keys dots0 ["Bleeding"]) (convert (dissoc dots0 "Bleeding") true e)) e))
+                hits-of (fn [e] (thirds (convert (elemental-first hits e) false e) e))
+                raised (fn [m dot?] (reduce (fn [acc [t r]] (mapv + acc (mapv (partial * (factor t dot?)) r))) [0.0 0.0] m))
+                ;; the skill's own bonus, by the type each share came from
+                own-raised (fn [m dot?]
+                             (reduce (fn [acc [t r]]
+                                       (let [o (or (origin t) t)
+                                             pct (reduce + 0.0 (for [fld (own-bonus-fields o dot?)
+                                                                     :let [v (get (:bonuses own) fld)] :when (number? v)]
+                                                                 (double v)))]
+                                         (mapv + acc (mapv (partial * (/ pct 100.0)) r))))
+                                     [0.0 0.0] m))]
+            (if tagged?
+              (mapv + (raised (hits-of 1) false) (raised (dots-of 1) true)
+                    (own-raised (hits-of 2) false) (own-raised (dots-of 2) true))
+              (mapv + (raised (hits-of 1) false) (raised (dots-of 1) true)))))
         outs (get conv "Physical" {})
-        kept (* (- 1.0 (reduce + 0.0 (vals outs))) (factor "Physical" false))
+        own-phys (if tagged?
+                   (/ (reduce + 0.0 (for [fld (own-bonus-fields "Physical" false)
+                                          :let [v (get (:bonuses own) fld)] :when (number? v)]
+                                      (double v)))
+                      100.0)
+                   0.0)
+        left (- 1.0 (reduce + 0.0 (vals outs)))
+        kept (+ (* left (factor "Physical" false)) (* left left own-phys))
         ;; what is made Elemental is a third each of Fire, Cold and Lightning
         ;; and raised as each: TestArcane's off hand was 0.8 short at every
         ;; percentage (64402 against 64403, 2174 against 2175), its 9.9% of 1
         ;; Physical at +404% Elemental where its three come to 13.14 a point
         moved (reduce + 0.0 (for [[o p] outs]
-                              (* p (if (= o "Elemental")
-                                     (/ (reduce + (map #(factor % false) ["Fire" "Cold" "Lightning"])) 3.0)
-                                     (factor o false)))))]
+                              (+ (* p (if (= o "Elemental")
+                                        (/ (reduce + (map #(factor % false) ["Fire" "Cold" "Lightning"])) 3.0)
+                                        (factor o false)))
+                                 (* p p (if (= o "Elemental") (/ 1.0 3.0) 1.0) own-phys))))]
     {:main (one-hand :main)
      ;; with nothing in the main hand, its fist's 1 Physical is in :main whole,
      ;; but the share a conversion moves is not raised by a skill's percentage,
