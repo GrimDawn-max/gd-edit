@@ -948,11 +948,51 @@
         (if (identical? k ch)
           v
           (let [v (try (some-> (character-stats/damage-bonuses ch)
-                               (assoc :weapon (delay (try (character-stats/weapon-damage ch)
-                                                          (catch Throwable _ nil)))))
+                               (assoc :weapon (memoize (fn [extra]
+                                                         (try (character-stats/weapon-damage ch extra)
+                                                              (catch Throwable _ nil))))))
                        (catch Throwable _ nil))]
             (reset! damage-bonus-cache [ch v])
             v))))))
+
+(defn- own-bonus-fn
+  "Reads a granted skill's own bonus to its damage, field by field, as it
+  counts on top of the loaded character's: nothing for a skill already in the
+  character's totals."
+  [record]
+  ;; a granted passive is already in the character's totals --
+  ;; Colossal Might's +60% Physical is, and its proc reads 1993-3155
+  ;; in game, not the 2029-3212 that counting it twice gives
+  ;; likewise a running granted buff: Void Weapons' +75% Chaos is
+  ;; in the totals while the Riftstone is worn, and its 4-16 Chaos
+  ;; reads 116-465 in game, not the 119-477 of counting it twice
+  ;; -- but only one the character carries: Harbinger's Grasp, not
+  ;; worn, adds its passive's +52% Chaos to its own 10-28 Chaos,
+  ;; 296-829 in game where leaving it out gives 291-814
+  (if (contains? (:counted *skill-damage*) (:recordname record))
+    (constantly nil)
+    ;; a bonus the skill has only a chance of counts at that
+    ;; chance: Touch of Chaos's "40% Chance of +320% to All
+    ;; Damage" makes its 33-135 Chaos 1002-4098 on TestRolls2,
+    ;; +128% on the character's own, as on all five items
+    ;; granting it
+    ;;
+    ;; A charged attack's bonuses count at its top charge:
+    ;; Belgothian's Strikes' +110% Physical and Pierce at 115%
+    ;; make its 40-45 Physical 358-403 and 26 Pierce 198, and
+    ;; Runic Bolts' +180% Burn its 100 a second 6165 over 3
+    ;; seconds, all as in game (nine items)
+    (let [charge (when (= "Skill_WeaponPool_ChargedScaling" (str (get record "Class")))
+                   (let [m (get record "skillChargeMultipliers")]
+                     (when (and (vector? m) (seq m) (number? (peek m)))
+                       (/ (double (peek m)) 100.0))))]
+      (fn [f]
+        (let [v (lookup-and-resolve record f)
+              c (lookup-and-resolve record (str f "Chance"))
+              v (if (and (number? v) (number? c) (< 0.0 (double c) 100.0))
+                  (* (double v) (/ (double c) 100.0))
+                  v)]
+          (if (and charge (number? v)) (* (double v) charge) v))))))
 
 (defn- skill-scaled
   "`v`, a skill's damage of type `t`, as the game states it for the loaded
@@ -972,30 +1012,7 @@
                    ;; -- but only one the character carries: Harbinger's Grasp, not
                    ;; worn, adds its passive's +52% Chaos to its own 10-28 Chaos,
                    ;; 296-829 in game where leaving it out gives 291-814
-                   (if (contains? (:counted *skill-damage*) (:recordname record))
-                     (constantly nil)
-                     ;; a bonus the skill has only a chance of counts at that
-                     ;; chance: Touch of Chaos's "40% Chance of +320% to All
-                     ;; Damage" makes its 33-135 Chaos 1002-4098 on TestRolls2,
-                     ;; +128% on the character's own, as on all five items
-                     ;; granting it
-                     ;;
-                     ;; A charged attack's bonuses count at its top charge:
-                     ;; Belgothian's Strikes' +110% Physical and Pierce at 115%
-                     ;; make its 40-45 Physical 358-403 and 26 Pierce 198, and
-                     ;; Runic Bolts' +180% Burn its 100 a second 6165 over 3
-                     ;; seconds, all as in game (nine items)
-                     (let [charge (when (= "Skill_WeaponPool_ChargedScaling" (str (get record "Class")))
-                                    (let [m (get record "skillChargeMultipliers")]
-                                      (when (and (vector? m) (seq m) (number? (peek m)))
-                                        (/ (double (peek m)) 100.0))))]
-                       (fn [f]
-                         (let [v (lookup-and-resolve record f)
-                               c (lookup-and-resolve record (str f "Chance"))
-                               v (if (and (number? v) (number? c) (< 0.0 (double c) 100.0))
-                                   (* (double v) (/ (double c) 100.0))
-                                   v)]
-                           (if (and charge (number? v)) (* (double v) charge) v)))))
+                   (own-bonus-fn record)
                    t dot? v))]
     ;; "Total Damage Modified by 28%" (offensiveDamageMultModifier) on the
     ;; skill multiplies its damage by 1.28 -- twice, in the game's figures:
@@ -1537,6 +1554,31 @@
 (defn- fmt-val [v sign? pct?]
   (yellow (str (when (and sign? (pos? (double v))) "+") (n->str v) (when pct? "%"))))
 
+(defn- skill-own-attack
+  "What a granted skill brings to its own attack, for
+  character-stats/weapon-damage: its own damage bonuses (own-bonus-fn) and
+  its own conversions. Touch of Chaos's \"40% Chance of +320% to All
+  Damage\" makes its 133% Main Hand Damage 10157 - 15769 on TestRetal, where
+  the character's attack alone gives 9540 - 14813; Belgothian's Strikes'
+  +110% Physical counts at its top charge, 115%, as on its own damage
+  (10052 - 15609); Sacred Strike's 100% Physical to Elemental turns
+  TestRetal's 350% from 25106 - 38982 to the game's 5809 - 8819."
+  [record]
+  (let [own (own-bonus-fn record)
+        num (fn [f] (let [x (lookup-and-resolve- record f)] (when (number? x) (double x))))]
+    {:bonuses (into {} (for [f character-stats/damage-bonus-fields
+                             :let [x (own f)]
+                             :when (and (number? x) (not (zero? (double x))))]
+                         [f (double x)]))
+     :conversions (reduce (fn [m idx]
+                            (let [in (lookup-and-resolve- record (str "conversionInType" idx))
+                                  out (lookup-and-resolve- record (str "conversionOutType" idx))
+                                  pct (num (str "conversionPercentage" idx))]
+                              (if (and (string? in) (string? out) pct (pos? pct))
+                                (update-in m [in out] (fnil + 0.0) (/ pct 100.0))
+                                m)))
+                          {} ["" "2"])}))
+
 (defn- game-line*
   "The game's line for field `k` of `record`: a string, :skip when another
   field's line already says it, or nil when this is not a stat handled here."
@@ -1555,7 +1597,9 @@
      ;; hand. A modifier's "30% Weapon Damage" stays as it is -- the game states
      ;; it without figures.
      (when (and (= k "weaponDamagePct") (number? v) (not *skill-modifier?*))
-       (when-let [{:keys [main main-fixed off off-fixed both two-handed?]} (some-> (:weapon *skill-damage*) deref)]
+       (when-let [{:keys [main main-fixed off off-fixed both two-handed? off-bare off-bare-fixed]}
+                  (when-let [wf (:weapon *skill-damage*)]
+                    (wf (skill-own-attack record)))]
          (let [main-fixed (or main-fixed 0.0)
                main (when main (mapv #(- % main-fixed) main))
                line (fn [label [lo hi] fixed]
@@ -1599,9 +1643,13 @@
                  ;; Groundripper and Forcewave waves (c005_blunt2h, c001_relic)
                  ;; and its weapon attacks state the main hand alone
                  off (when-not (and two-handed? (not (and wave? (str/blank? anim)))) off)
+                 ;; Hyrian's Claw (ForcewaveElemental) as Forcewave: "150% Off-Hand
+                 ;; Damage" alone with a shield (TestRolls2, TestRetal), the bare
+                 ;; off hand without one (TestShield 9693 - 10752)
+                 slam? (or (#{"Slam" "ShatteringSmash"} anim) (str/starts-with? anim "Forcewave"))
                  off-only? (and off (not two-handed?) (if dual?
                                       (and strikes? (= anim "LethalGambit"))
-                                      (#{"Slam" "Forcewave" "ShatteringSmash"} anim)))
+                                      slam?))
                  both? (and off (if dual?
                                   (and strikes?
                                        (or wave?
@@ -1612,6 +1660,10 @@
                                       (and (= "Skill_AttackWave" cls)
                                            (not (str/starts-with? anim "Breath"))))))]
              (str/join "\n" (cond off-only? [(line "Off-Hand Damage" off (or off-fixed 0.0))]
+                                  ;; a shield slam with no shield strikes with the bare
+                                  ;; off hand, though the game calls it the main hand's
+                                  ;; (character-stats/weapon-damage :off-bare)
+                                  (and slam? off-bare) [(line "Main Hand Damage" off-bare (or off-bare-fixed 0.0))]
                                   both?     [(line "Main Hand Damage" main main-fixed) (line "Off-Hand Damage" off (or off-fixed 0.0))]
                                   (and dual? (not strikes?)) [(line "Main Hand Damage" both 0.0)]
                                   :else     [(line "Main Hand Damage" main main-fixed)]))))))
@@ -2253,6 +2305,34 @@
                                 " Abilities:")]
                           abilities)))))))
 
+(defn- shapeshift-abilities
+  "A shapeshift's \"<Form> Abilities:\": each skill the form grants
+  (grantedSkills), named, with its lines. The game states their damage as the
+  record has it, not raised by the character -- the Fangs of Beronath's
+  Manifest Perfection's Jab reads 300 Piercing Damage and 1500 Bleeding Damage
+  over 3 Seconds on every test character -- except the weapon's share, which
+  is the character's attack as for any skill (150% Main Hand Damage 8354 -
+  10429 on TestRolls2)."
+  [skill recursion-blocks]
+  (when (= "Skill_Shapeshift" (str (get skill "Class")))
+    (let [granted (get skill "grantedSkills")
+          granted (if (sequential? granted) granted [granted])
+          weapon (:weapon (character-damage-bonuses))
+          abilities (for [n granted
+                          :let [r (some-> n not-empty str dbu/record-by-name)] :when r
+                          :let [r (cond-> r (get skill "itemSkillLevel") (assoc "itemSkillLevel" (get skill "itemSkillLevel")))
+                                lines (->> (binding [*skill-damage* (when weapon {:weapon weapon})]
+                                             (doall (flatten (effect-summary r (conj recursion-blocks :item-skill :buff-skill)))))
+                                           (remove #(str/blank? (str %))))
+                                nm (dbu/skill-name-from-record r)]
+                          :when (seq lines)]
+                      (if (str/blank? (str nm))
+                        (map indent lines)
+                        [(indent nm) (map #(indent (indent %)) lines)]))]
+      (when (seq abilities)
+        (concat ["" (str (dbu/skill-name-from-record skill) " Abilities:")]
+                abilities)))))
+
 ;; defined below, and used here to group a skill's modifiers under its name
 (declare indent-all)
 
@@ -2796,7 +2876,8 @@
                          (doall (effect-summary item-skill (-> recursion-blocks
                                                                (disj :extras-only :affix)
                                                                (conj :item-skill))))))
-                  (indent-all (pet-abilities item-skill recursion-blocks))))))
+                  (indent-all (pet-abilities item-skill recursion-blocks))
+                  (indent-all (shapeshift-abilities item-skill recursion-blocks))))))
 
            (when-not (recursion-blocks :buff-skill)
              (when-let [buff-skill (dbu/record-by-name (record "buffSkillName"))]
