@@ -115,7 +115,9 @@
   (-> (str s)
       (str/replace (re-pattern (str (char 27) "\\[[0-9;]*m")) "")
       (str/replace #"\^[A-Za-z]" "")
-      (str/replace #"\s*\[[-+0-9.,% ]+(?:-| to )[-+0-9.,% ]+\]\s*$" "")
+      ;; every trailing range: a chance of a damage over time states two,
+      ;; "10% Chance of 945 Burn Damage over 3 Seconds [768-969] [3-3]"
+      (str/replace #"(?:\s*\[[-+0-9.,% ]+(?:-| to )[-+0-9.,% ]+\])+\s*$" "")
       (str/replace "’" "'")
       (str/replace #"\s+" " ")
       str/trim))
@@ -236,7 +238,18 @@
     (println (format "%d items: %d the same, %d differ, %d not made by the game, %d gd-edit errors"
                      (count blocks) (:same @tally) (:diff @tally) (:failed @tally) (:error @tally)))))
 
+;; ACTION=show TAG=<regex> prints gd-edit's lines for each listed entry whose
+;; tag matches, with its affixes, to set beside the game's block
+(defn- show []
+  (let [re (re-pattern (or (System/getenv "TAG") (throw (ex-info "Set TAG to a regex." {}))))]
+    (doseq [[tag item] (map parse-line (remove str/blank? (str/split-lines (slurp (or (System/getenv "LIST") list-copy)))))
+            :when (re-find re tag)]
+      (println "=====" tag (:prefix-name item) (:suffix-name item))
+      (doseq [l (try (mine-lines item) (catch Throwable e [(str "ERROR " e)]))] (println "   " l)))))
+
 (case (or (System/getenv "ACTION") "write")
   "write" (write-list)
-  "check" (check))
-(shutdown-agents)
+  "check" (check)
+  "show" (show)
+  "load" nil)
+(when-not (= "load" (System/getenv "ACTION")) (shutdown-agents))

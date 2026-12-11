@@ -137,16 +137,38 @@
                           :when (and (string? k) (number? v) (not (zero? v)))
                           :let [g (attribute-group k)]
                           :when g]
-                      g))]
+                      g))
+        ;; armour and jewellery carry no flat Physical bonus or bonus armour
+        ;; from an affix at all -- the game rolls none (see the stat engine's
+        ;; offensiveBonusPhysical) -- so neither is counted: of the 1,119
+        ;; affixed rings and amulets the game built, the 57 with a weapon
+        ;; affix's offensiveBonusPhysical and the 5 with defensiveBonusProtection
+        ;; each asked one attribute fewer
+        groups (if (str/starts-with? (str (get (first records) "Class")) "Armor")
+                 (disj groups "offensiveBonusPhysical" "defensiveBonusProtection")
+                 groups)]
     (+ (count groups)
        ;; but an affix's cooldown reduction is one: TestTwoHand's Kaisan's
        ;; Burning Eye with Warrior's (+4% Skill Cooldown Reduction) asks 399
        ;; Spirit, 15 attributes, where 14 reads 397; the 34 other worn rings
        ;; and amulets of the test characters carry none on an affix
-       (if (some #(and (= "LootRandomizer" (get % "Class"))
-                       (some-> (get % "skillCooldownReduction") double pos?))
-                 records)
-         1 0)
+       ;; An affix's energy cost reduction is one as well, and so is each of
+       ;; its requirement reductions, but a cooldown reduction given only by
+       ;; chance is none. Fitted on the 1,119 affixed rings and amulets the
+       ;; game built: b_sh004's -10% Skill Energy Cost, b_ar062's -10%
+       ;; Cunning Requirement for Melee Weapons (c057, c304, d011) and
+       ;; b_ar009's 4% Chance of +70% Skill Cooldown Reduction (c050)
+       (let [affixes (filter #(= "LootRandomizer" (get % "Class")) records)
+             pos #(some-> (get %1 %2) double pos?)]
+         (+ (if (some #(and (pos % "skillCooldownReduction")
+                            (not (pos % "skillCooldownReductionChance")))
+                      affixes)
+              1 0)
+            (if (some #(pos % "skillManaCostReduction") affixes) 1 0)
+            (count (set (for [r affixes [k v] r
+                              :when (and (string? k) (re-find #"ReqReduction$" k)
+                                         (number? v) (pos? (double v)))]
+                          k)))))
        (if (groups "characterTotalSpeedModifier") 2 0)
        (if (some #(some-> (get % "augmentAllLevel") double pos?) records) 1 0)
        (count (set (for [r records [k v] r
@@ -1841,7 +1863,16 @@
      ;; tagChar<Kind>ReqReduction, all of them: "-10% Physique Requirement for
      ;; Armor" (c026_waist), "-15% Cunning Requirement for Melee Weapons"
      ;; (c031_medal), "-1 Player Level Requirement for Items" (c207_hands)
-     (when-let [[_ kind] (re-matches #"character(\w+)ReqReduction" k)]
+     ;; the one that reaches every item is worded on its own, unsigned:
+     ;; "12% Reduction to Attribute Requirements" (b_ar001_to_d, 14 affixed
+     ;; items the game built)
+     (when (and (= k "characterGlobalReqReduction") (number? v) (pos? (double v)))
+       (str (chance-prefix record k)
+            (with-ranges (str (yellow (str (n->str v) "%")) " Reduction to Attribute Requirements")
+              (rng (range-of k)))))
+
+     (when-let [[_ kind] (and (not= k "characterGlobalReqReduction")
+                              (re-matches #"character(\w+)ReqReduction" k))]
        (when (and (number? v) (pos? (double v)))
          (when-let [raw (loc-raw (str "tagChar" kind "ReqReduction"))]
            (let [noun (-> raw (str/replace #"\{[^}]*\}" "") (str/replace #"^[-\s%+]+" "")
@@ -2948,9 +2979,14 @@
                   (indent-all
                        ;; *pet-bonus* is cleared inside: the pet record's own
                        ;; summary is a fresh top level, and must not open this
-                       ;; same block again
+                       ;; same block again; nor print the item's affixes'
+                       ;; "+15% Damage to Aetherials" or "10% Chance of 189
+                       ;; Physical Damage" once more, which the game shows
+                       ;; once, among the item's own lines
                        (binding [*stat-ranges* (:ranges pb)
-                                 *pet-bonus* nil]
+                                 *pet-bonus* nil
+                                 *affix-racial* nil
+                                 *inline-procs* nil]
                          (doall
                           (binding [*skill-damage* nil] (doall (effect-summary (merge pet-bonus-record (:values pb))
                                           (if pb #{} (conj recursion-blocks :pets)))))))))))) 
@@ -3281,7 +3317,13 @@
       ;; -- a relic -- the same line rolls and is bracketed
       (binding [*stat-ranges* (when-not (str/starts-with? (str (base-record "Class")) "Weapon")
                                 *stat-ranges*)]
-        (doall (flatten (record-primary-attributes base-record))))
+        ;; and armour only where the item has its own: an affix's (Rugged,
+        ;; ad022a) on a medal, weapon or shield is its "+5 Armor" line alone,
+        ;; with no "6 Armor" heading the item -- six affixed items the game built
+        (doall (flatten (record-primary-attributes
+                         (cond-> base-record
+                           (not (some-> (dbu/record-by-name (:basename item)) (get "defensiveProtection")))
+                           (dissoc "defensiveProtection"))))))
 
       ;; Item effects
       ""
