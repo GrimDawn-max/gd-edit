@@ -203,6 +203,10 @@
                 (assoc m field value)))
             {} entries)))
 
+(def ^:private tenths
+  "Stats the game states to a tenth, never rounded to a whole."
+  #{"characterManaRegen"})
+
 (defn with-rolled-stats
   "`record` with its stat fields replaced by the values `item`'s seed rolls.
 
@@ -232,7 +236,7 @@
     (let [whole? (fn [x] (and (number? x)
                               (== (double x) (double (Math/round (double x))))))]
       (merge record (into {} (for [[k v] rolled]
-                               [k (if (whole? (get record k))
+                               [k (if (and (whole? (get record k)) (not (tenths k)))
                                     (double (Math/round ^double v))
                                     (double v))]))))
     record))
@@ -530,7 +534,14 @@
     (let [whole? (fn [x] (and (number? x)
                               (== (double x) (double (Math/round (double x))))))
           procs (filter :chance es)
-          convs (filter :in es)
+          ;; one pair in both slots is one line, its two rolls added: d105_gun2h
+          ;; with a Physical to Aether affix reads 75%, where the slots rolled
+          ;; 36 and 38 (its range sums the slots too, in conversion-range)
+          convs (reduce (fn [acc {:keys [in out] :as c}]
+                          (if-let [i (first (keep-indexed #(when (= [in out] [(:in %2) (:out %2)]) %1) acc))]
+                            (update-in acc [i :value] + (:value c))
+                            (conj acc c)))
+                        [] (filter :in es))
           plain (remove #(or (:chance %) (:in %)) es)
           plain-fields (set (map :field plain))
           stripped (reduce
@@ -545,7 +556,8 @@
                       record)
                     procs)
           merged (reduce (fn [m {:keys [field value]}]
-                           (assoc m field (if (whole? (get record field))
+                           (assoc m field (if (and (whole? (get record field))
+                                                   (not (tenths field)))
                                             (double (Math/round ^double value))
                                             value)))
                          stripped
@@ -565,6 +577,11 @@
                                                       (not (plain-fields k)))]
                                        [k (double v)]))))
           merged (merge-with + merged unrolled)
+          ;; energy regeneration is stated to a tenth however whole its base:
+          ;; Sahdina's amulet (a base of 3) reads +3.9 with an affix, b009c's
+          ;; chest +8.2, and a sum of tenths is not left as 3.9000000000000004
+          merged (reduce (fn [m f] (if-let [v (get m f)] (assoc m f (/ (Math/round (* 10.0 (double v))) 10.0)) m))
+                         merged tenths)
           ;; the plain line beside a proc has no chance of its own: an echo of
           ;; the proc's would say otherwise
           merged (apply dissoc merged (for [{f :field} procs] (str f "Chance")))]

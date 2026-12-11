@@ -115,7 +115,9 @@
   (-> (str s)
       (str/replace (re-pattern (str (char 27) "\\[[0-9;]*m")) "")
       (str/replace #"\^[A-Za-z]" "")
-      (str/replace #"\s*\[[-+0-9.,% ]+(?:-| to )[-+0-9.,% ]+\]\s*$" "")
+      ;; every trailing range: a chance of a damage over time states two,
+      ;; "10% Chance of 945 Burn Damage over 3 Seconds [768-969] [3-3]"
+      (str/replace #"(?:\s*\[[-+0-9.,% ]+(?:-| to )[-+0-9.,% ]+\])+\s*$" "")
       (str/replace "’" "'")
       (str/replace #"\s+" " ")
       str/trim))
@@ -168,10 +170,18 @@
 
 (defn- check []
   (let [out-file (or (System/getenv "OUT") (throw (ex-info "Set OUT to a gdstatdump-gen file." {})))
-        specs (into {} (map parse-line (remove str/blank? (str/split-lines (slurp (or (System/getenv "LIST") list-copy))))))
+        ;; the database can hold a record twice, so a tag can come twice in
+        ;; the list -- an affixed one with different affixes each time -- and
+        ;; the game builds both: the nth block of a tag is the nth entry of it
+        specs (reduce (fn [m [t it]] (update m t (fnil conj []) it)) {}
+                      (map parse-line (remove str/blank? (str/split-lines (slurp (or (System/getenv "LIST") list-copy))))))
         blocks (loop [ls (mapcat #(str/split-lines (slurp %)) (str/split out-file #",")) cur nil acc []]
                  (let [l (first ls) close #(if cur (conj acc cur) acc)]
-                   (cond (nil? l) (close)
+                   (cond (nil? l) (let [bs (close)]
+                                    (first (reduce (fn [[acc seen] b]
+                                                     (let [n (get seen (:tag b) 0)]
+                                                       [(conj acc (assoc b :n n)) (assoc seen (:tag b) (inc n))]))
+                                                   [[] {}] bs)))
                          (str/starts-with? l "===== GEN ")
                          (recur (rest ls) {:tag (second (re-find #"tag=(.+?) record=" l)) :lines []} (close))
                          (and cur (re-find #"^    \[-?[0-9]+\] " l))
@@ -188,12 +198,12 @@
             n (.availableProcessors (Runtime/getRuntime))
             parts (partition-all (max 1 (quot (count todo) (* 4 n))) todo)]
         (into {} (apply concat (pmap (fn [part]
-                                       (doall (for [{:keys [tag]} part]
-                                                [tag (try (doall (mine-lines (specs tag)))
+                                       (doall (for [{:keys [tag n]} part]
+                                                [[tag n] (try (doall (mine-lines (get-in specs [tag n])))
                                                           (catch Throwable e [(str "ERROR " (.getMessage e))]))])))
                                      parts)))))
-    (doseq [{:keys [tag lines failed]} blocks
-            :let [item (specs tag)]
+    (doseq [{:keys [tag n lines failed]} blocks
+            :let [item (get-in specs [tag n])]
             :when (not (some-> (System/getenv "SKIP") re-pattern (re-find tag)))]
       (cond
         failed (swap! tally update :failed inc)
@@ -207,7 +217,7 @@
                       lines)
               ;; a text's ^n is a new line in game, which the dump keeps in one
               game (remove str/blank? (map norm (mapcat #(str/split % #"\^n") lines)))
-              mine (get mine-of tag)]
+              mine (get mine-of [tag n])]
           (if (some #(str/starts-with? % "ERROR ") mine)
             (do (swap! tally update :error inc) (println " ERROR" tag (first mine)))
             (let [[g m] (multiset-diff game (rejoin game mine))
@@ -228,7 +238,18 @@
     (println (format "%d items: %d the same, %d differ, %d not made by the game, %d gd-edit errors"
                      (count blocks) (:same @tally) (:diff @tally) (:failed @tally) (:error @tally)))))
 
+;; ACTION=show TAG=<regex> prints gd-edit's lines for each listed entry whose
+;; tag matches, with its affixes, to set beside the game's block
+(defn- show []
+  (let [re (re-pattern (or (System/getenv "TAG") (throw (ex-info "Set TAG to a regex." {}))))]
+    (doseq [[tag item] (map parse-line (remove str/blank? (str/split-lines (slurp (or (System/getenv "LIST") list-copy)))))
+            :when (re-find re tag)]
+      (println "=====" tag (:prefix-name item) (:suffix-name item))
+      (doseq [l (try (mine-lines item) (catch Throwable e [(str "ERROR " e)]))] (println "   " l)))))
+
 (case (or (System/getenv "ACTION") "write")
   "write" (write-list)
-  "check" (check))
-(shutdown-agents)
+  "check" (check)
+  "show" (show)
+  "load" nil)
+(when-not (= "load" (System/getenv "ACTION")) (shutdown-agents))
