@@ -22,6 +22,8 @@
     :edited          an item whose seed or affixes were changed (set, ...)
     :update-char     update-char replaced the seed; :old-seed and :from-engine say
                      what it was
+    :refresh-char    refresh-char gave the item the best seed there is; :old-seed
+                     says what it was
 
   :engine is the short sha of the roll engine that was current -- the one the
   seed was chosen against. An item is identified by the fields in :item, which

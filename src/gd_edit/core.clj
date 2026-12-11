@@ -37,6 +37,7 @@
              [create-character :as commands.create-character]
              [find-seed :as commands.find-seed]
              [update-char :as commands.update-char]
+             [refresh-char :as commands.refresh-char]
              ]
             [gd-edit.game-dirs :as dirs]
             [gd-edit.globals :as globals]
@@ -144,7 +145,8 @@
    ["transmog" "list"] (fn [input] (commands.transmog/transmog-list-handler input))
    ["make-char"] (fn [input] (commands.create-character/create-character-handler input))
    ["find-seed"] (fn [input] (commands.find-seed/find-seed-handler input))
-   ["update-char"] (fn [input] (commands.update-char/update-char-handler input))})
+   ["update-char"] (fn [input] (commands.update-char/update-char-handler input))
+   ["refresh-char"] (fn [input] (commands.refresh-char/refresh-char-handler input))})
 
 (defn- find-command
   "Try to find the \"longest\" command match"

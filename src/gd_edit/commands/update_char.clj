@@ -22,7 +22,7 @@
 
 ;; --------------------------------------------------------------- wording
 
-(defn- shown [v] (if (nil? v) "-" (str (Math/round (double v)))))
+(defn shown [v] (if (nil? v) "-" (str (Math/round (double v)))))
 
 (def ^:private damage-names
   "The game's name for each damage type the database spells differently."
@@ -46,7 +46,7 @@
 (defn- record-text [item field]
   (some #(let [v (get % field)] (when (and (string? v) (not= "" v)) v)) (item-records item)))
 
-(defn- field-name
+(defn field-name
   "A stat's name in the game's own words, and what to multiply its values by to
   read the figure the game shows.
 

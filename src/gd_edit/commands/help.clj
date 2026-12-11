@@ -815,7 +815,29 @@
                "An item that may need a new seed costs a full search, about fifteen"
                "seconds, so a character made with --max-rolls takes a few minutes."
                ""
-               "The shared transfer stash is not checked."])]])
+               "The shared transfer stash is not checked."])]
+
+   ["refresh-char" "Offer every item its best roll, drops included, one by one"
+    (str/join "\n"
+              ["Syntax 1: refresh-char          check the loaded character"
+               "Syntax 2: refresh-char all      check every character"
+               ""
+               "Every item that rolls -- equipped, bags and personal stash, whether it"
+               "dropped in the game or gd-edit made it -- is compared with the best seed"
+               "there is for it. Each item that could roll higher is shown with its stats"
+               "now and at its best, and you choose:"
+               ""
+               "  y  give it its best seed      n  leave it as it is"
+               "  a  this one and all the rest  s  leave this one and all the rest"
+               ""
+               "Only the seed changes: the item keeps its base, affixes and blacksmith"
+               "bonus. The save is backed up first, as `write` does, and a report of"
+               "every item checked is written beside the save."
+               ""
+               "Every item that rolls costs a full search of every seed, about fifteen"
+               "seconds, so a geared character takes several minutes."
+               ""
+               "The shared transfer stash is not checked. Quit Grim Dawn first."])]])
 
 (defn detail-help-text
   [help-item]

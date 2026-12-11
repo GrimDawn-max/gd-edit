@@ -46,7 +46,11 @@
 
 (def ^:private chosen
   "Log actions that mean the seed was picked for how it rolls."
-  #{:make-char-max :find-seed-max :find-seed-min :update-char})
+  #{:make-char-max :find-seed-max :find-seed-min :update-char :refresh-char})
+
+(def ^:private chosen-best
+  "Log actions that mean the seed was picked as the best roll there is."
+  #{:make-char-max :find-seed-max :update-char :refresh-char})
 
 ;; ------------------------------------------------------------------ caching
 ;;
@@ -196,7 +200,7 @@
       (and entry (chosen (:action entry)) (item-stats/same-as-current (:engine entry)))
       (result item :up-to-date :how (:action entry))
 
-      (and entry (#{:make-char-max :find-seed-max :update-char} (:action entry)))
+      (and entry (chosen-best (:action entry)))
       (let [from (:engine entry)
             fc (when (item-stats/engine-available? from) (compiled-under from item))]
         (if (and fc (= (fingerprint fc) (fingerprint to-compiled)))
@@ -212,6 +216,42 @@
 
       :else
       (detect item to-compiled))))
+
+(defn best-roll
+  "How an item rolls against the best its seed could do, whoever chose the seed.
+  For refresh-char, which offers every item its best seed -- drops included.
+  Returns a map whose :status is
+
+    :no-rolls     nothing on it rolls from the seed
+    :best         its seed already rolls as high as any seed can
+    :improvable   another seed rolls higher; :new-seed is the best, :score-now
+                  and :score-new how far each is towards every stat's top (0-1)
+
+  `log` is change-log/latest-by-item for the item's save. An item the log says
+  was given the best seed with the current engine is :best without a search."
+  [item log]
+  (let [seed (long (or (:seed item) 0))
+        entry (get log (change-log/item-identity item))
+        compiled (compiled-under item-stats/current-engine item)]
+    (cond
+      (nil? compiled)
+      (result item :no-rolls)
+
+      (and entry (chosen-best (:action entry)) (item-stats/same-as-current (:engine entry)))
+      (result item :best :how (:action entry))
+
+      :else
+      (let [ceiling (ss/score-ceiling compiled)
+            now (ss/seed-score compiled seed)]
+        (if (>= now (- ceiling eps))
+          (result item :best)
+          (let [[[best-score best-seed]] (top-seeds item-stats/current-engine item compiled)]
+            (if (>= now (- (double best-score) eps))
+              (result item :best)
+              (result item :improvable
+                      :new-seed best-seed
+                      :score-now (/ now ceiling)
+                      :score-new (/ (double best-score) ceiling)))))))))
 
 (defn shown-fields
   "The stats worth showing for an item: those its seed decides, in draw order."
