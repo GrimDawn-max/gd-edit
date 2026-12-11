@@ -25,7 +25,7 @@
   "What each version added, newest first.
 
   Only the newest is ever shown -- see `since`."
-  [{:version "0.2.599"
+  [{:version "0.2.667"
     ;; Set to this branch's count; reset it when the release is cut (RELEASING.md).
     :items ["NEW command update-char: an improved seed engine has been built. This"
             "  command checks items made with make-char --max-rolls or find-seed,"
