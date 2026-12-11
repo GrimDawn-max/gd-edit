@@ -3210,7 +3210,20 @@
                    (when (some-> (:stack-count item) long (> 1))
                      (format " (%d)" (long (:stack-count item))))))
 
-      ;; Bound to the character, which the game says directly under the name.
+      ;; the text's markup is the game's: ^n a new line, ^w and the like a
+      ;; colour -- an augment's "(Applied to Medals)" on a line of its own; a
+      ;; quest letter's "{^n}" is a new line as well. A tag the text files
+      ;; lack is "Tag not found: tagEnchantA047Desc", as the name is.
+      (when-let [item-text (base-record "itemText")]
+        (for [part (-> (dbu/tag-or-not-found (str item-text))
+                       (str/replace #"\{(\^.)\}" "$1")
+                       (str/replace #"\^[A-Za-mo-z]" "")
+                       (str/split #"\^n"))
+              :when (not (str/blank? part))]
+          (u/wrap-line 80 (str/trim part))))
+
+      ;; Bound to the character, which the game says under the name and its
+      ;; text ("Writ of Noktukari", its text, "Soulbound").
       ;; Nothing records it: applying an augment or an illusion is what binds an
       ;; item, as the game's own confirmations say -- "Augmenting this item will
       ;; make it soulbound" -- so it is read back off the item. A few records
@@ -3219,13 +3232,6 @@
                 (not-empty (str (:augment-name item)))
                 (not-empty (str (:transmute-name item))))
         (str (or (get (dbu/localization-table) "tagSoulbound") "Soulbound")))
-
-      ;; the text's markup is the game's: ^n a new line, ^w and the like a
-      ;; colour -- an augment's "(Applied to Medals)" on a line of its own
-      (when-let [item-text (base-record "itemText")]
-        (for [part (str/split (str/replace (str item-text) #"\^[A-Za-mo-z]" "") #"\^n")
-              :when (not (str/blank? part))]
-          (u/wrap-line 80 (str/trim part))))
 
       ;; Item classification, in the order the game reads it out: "Augmented
       ;; Ascended Awakened Shield". An ascended item shows "Ascended" in place
@@ -3257,6 +3263,9 @@
                          (and awakened? (not (base-record "itemSetName")))
                          (or (get lt "tagStyleUniqueAwakened") "Awakened")
                          :else (or top (base-record "itemClassification")))
+            ;; a common item is not called so: none of the game's 21,662
+            ;; type lines says "Common" ("Chest Armor", "One-Handed Axe")
+            rarity (when-not (= "Common" rarity) rarity)
             armor (#{"Heavy" "Caster"} (base-record "armorClassification"))
             classifications (concat (when augmented? ["Augmented"])
                                     (when ascended? ["Ascended"])
@@ -3322,6 +3331,37 @@
              ;; and what it summons: "43331 Health", "70% Pet Basic Attack Damage"
              (pet-abilities sk #{:item-skill}))))
 
+        ;; a potion's own restoring, health before energy, as the game words
+        ;; them (tagBonusLifePercentAbs, tagBonusLifePercentSlow ...): Tonic
+        ;; of Mending "Restores 25% + 800 Health", "Restores 25% Health Over
+        ;; Time"; _oldpotion_healthb01 "Restores 100% Health", "Restores 100%
+        ;; Energy"; Elixir of Spirit "Restores 35% + 250 Energy"
+        (when (str/starts-with? (str (base-record "Class")) "OneShot_Potion")
+          (let [n (fn [k] (let [v (base-record k)] (when (and (number? v) (pos? v)) (Math/round (double v)))))]
+            (for [[what pfx] [["Health" "bonusLife"] ["Energy" "bonusMana"]]
+                  line [(let [pct (n (str pfx "Percent")) abs (n (str pfx "Points"))]
+                          (cond (and pct abs) (str "Restores " (yellow (str pct "% + " abs)) " " what)
+                                pct (str "Restores " (yellow (str pct "%")) " " what)
+                                abs (str "Restores " (yellow (str abs)) " " what)))
+                        (let [pct (n (str pfx "PercentSlow")) abs (n (str pfx "PointsSlow"))]
+                          (cond pct (str "Restores " (yellow (str pct "%")) " " what " Over Time")
+                                abs (str "Restores " (yellow (str abs)) " " what " Over Time")))]
+                  :when line]
+              line)))
+
+        ;; a writ: "Reputation gain increased by 50% with Noktukari"
+        ;; (tagFactionBooster), its multiplier less the whole -- 1.5 is 50%,
+        ;; 3.0 is 200% -- read off all 30 writs
+        (when (= "ItemFactionBooster" (str (base-record "Class")))
+          (when-let [m (base-record "boostedMultiplier")]
+            (let [f (str (base-record "boostedFaction"))
+                  faction (or (augment-factions f)
+                              (some-> (get (dbu/localization-table) (str "tagFaction" f)) dbu/tag-or-not-found)
+                              f)]
+              ;; in a vector: a bare string here would be flattened away
+              [(str "Reputation gain increased by " (yellow (str (Math/round (* 100.0 (- (double m) 1.0))) "%"))
+                    " with " faction)])))
+
         (when-let [prefix (dbu/record-by-name (:prefix-name item))]
           (effect-summary (affix-with-skill-level prefix base-record item-skill-level)
                           #{:affix :extras-only}))
@@ -3376,6 +3416,16 @@
               tiers (set-bonus-tiers set-record members)]
           ["" (yellow (str (or (get set-record "setName") "Set")
                            (format " (%d pieces)" (count members))))
+           ;; the set's own text under its name, as the game has it:
+           ;; Sharpshooter's Mark's "Arsenal of master riflemen capable of
+           ;; hitting a flying bird at 500 yards."
+           (when-let [d (not-empty (str (get set-record "setDescription")))]
+             (for [part (-> (dbu/tag-or-not-found d)
+                            (str/replace #"\{(\^.)\}" "$1")
+                            (str/replace #"\^[A-Za-mo-z]" "")
+                            (str/split #"\^n"))
+                   :when (not (str/blank? part))]
+               (u/wrap-line 80 (str/trim part))))
            (map (fn [m]
                   (let [nm (or (dbu/item-base-record-get-name (dbu/record-by-name m)) m)]
                     (indent (if (= m (:basename item)) (str nm "  <- this item") nm))))
@@ -3392,13 +3442,18 @@
       ;; highest of them. So can what is fitted to it: Azrakaa's Sands (84)
       ;; with a Rotgut Venom augment (90) reads 90, as do six more worn items
       ;; on the test characters with a level 90 augment or a higher component.
-      (when-let [level-req (->> (cons base-record
+      ;; A potion or a quest item states none, whatever its record says:
+      ;; Tonic of Mending (_oldpotion_healtha02, 12) and Dravis' letters (1)
+      ;; read no "Required Player Level" in game, where all 7,844 other
+      ;; captured items with one do.
+      (when-let [level-req (when-not (re-find #"^(QuestItem$|OneShot_Potion)" (str (base-record "Class")))
+                             (->> (cons base-record
                                       (keep #(some-> (get item %) not-empty str dbu/record-by-name)
                                             [:prefix-name :suffix-name :modifier-name
                                              :relic-name :augment-name]))
                                 (keep #(get % "levelRequirement"))
                                 (filter number?)
-                                (#(when (seq %) (apply max %))))]
+                                (#(when (seq %) (apply max %)))))]
         (format "Required Player Level: %s" (number (u/maybe-int level-req))))
 
       (record-cost base-record (requirement-attribute-count (item-requirement-records item)))

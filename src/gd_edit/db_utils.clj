@@ -82,17 +82,21 @@
 
      related-records)))
 
+(defn tag-or-not-found
+  "A tag the text files lack is left as the bare tag by the database load; the
+  game prints such a one as \"Tag not found: tagWeaponMelee2hC000\"."
+  [s]
+  (if (and (string? s) (re-matches #"tag[A-Za-z0-9_]+" s))
+    (str "Tag not found: " s)
+    s))
+
 (defn item-base-record-get-base-name
   [base-record]
 
-  (let [n (or (get base-record "itemNameTag")
-               (when-let [description (get base-record "description")]
-                 (str/replace description "^k" "")))]
-    ;; a tag the text files lack is left as the bare tag by the database load;
-    ;; the game names such an item "Tag not found: tagWeaponMelee2hC000"
-    (if (and (string? n) (re-matches #"tag[A-Za-z0-9_]+" n))
-      (str "Tag not found: " n)
-      n)))
+  (tag-or-not-found
+   (or (get base-record "itemNameTag")
+       (when-let [description (get base-record "description")]
+         (str/replace description "^k" "")))))
 
 (defn record-has-display-name?
   [record]
@@ -102,7 +106,14 @@
 (defn item-base-record-get-quality-name
   [base-record]
 
-  (or (base-record "itemQualityTag") (base-record "itemStyleTag")))
+  ;; both, quality first, as the game names them: "Iron Obsolete Cleaver"
+  ;; (a06_axe001), "Tag not found: tagQualityArmorFabric01 Tag not found:
+  ;; tagStyleArmorFabric01 Gloves" (gear_humanhands01a)
+  (some->> [(base-record "itemQualityTag") (base-record "itemStyleTag")]
+           (remove str/blank?)
+           (map tag-or-not-found)
+           not-empty
+           (str/join " ")))
 
 (defn item-base-record-get-name
   [item-base-record]
