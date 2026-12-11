@@ -700,10 +700,14 @@
             (and (:off hands) attacks?) (mapv + [kept kept] (one-hand :off))
             ;; a two-handed weapon's second copy, in the off-hand slot, is a
             ;; weapon of its own to the game, its own rolls and components:
-            ;; a wave states it as the Off-Hand (see item-summary)
-            two-handed? (one-hand :off))
+            ;; a wave states it as the Off-Hand (see item-summary). Like a
+            ;; shield it hits for 1 Physical besides, its converted share not
+            ;; raised: TestTwoHand's 38 Off-Hand lines were 29.6 short per
+            ;; 100% (10% 1680 - 3576 against 1683 - 3579, 125% 37 short),
+            ;; TestRetal2H's and TestLow30's at their own Physical bonus
+            two-handed? (mapv + [kept kept] (one-hand :off)))
      :two-handed? two-handed?
-     :off-fixed (if (and (:off hands) attacks?) moved 0.0)
+     :off-fixed (if (and (:off hands) (or attacks? two-handed?)) moved 0.0)
      ;; with a weapon in each hand, a skill that does not strike with a
      ;; weapon -- a projectile, a nova, a spell -- takes both weapons' damage
      ;; at once: TestNight's c019_shoulder 25% Main Hand Damage is 4822 - 5537
