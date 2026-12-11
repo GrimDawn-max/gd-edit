@@ -205,7 +205,7 @@ item is treated as made by gd-edit.
 The log is plain text, one entry per line, and is only ever added to:
 
 ```
-{:time "2026-12-09T19:00:00Z" :gd-edit "0.2.600" :engine "0eda790" :action :find-seed-max :item {:basename "records/items/gearfeet/d207_feet.dbr" :prefix-name "" :suffix-name "" :modifier-name "" :relic-bonus "" :seed 682475736}}
+{:time "2026-12-09T19:00:00Z" :gd-edit "0.2.600" :engine "ff3ba4f" :action :find-seed-max :item {:basename "records/items/gearfeet/d207_feet.dbr" :prefix-name "" :suffix-name "" :modifier-name "" :relic-bonus "" :seed 682475736}}
 ```
 
 | field | meaning |

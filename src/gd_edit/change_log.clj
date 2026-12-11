@@ -9,7 +9,7 @@
 
   The format is one EDN map per line, appended and never rewritten:
 
-      {:time \"2026-12-09T19:00:00Z\" :gd-edit \"0.2.600\" :engine \"0eda790\"
+      {:time \"2026-12-09T19:00:00Z\" :gd-edit \"0.2.600\" :engine \"ff3ba4f\"
        :action :find-seed-max
        :item {:basename \"records/items/...\" :prefix-name \"\" :suffix-name \"\"
               :modifier-name \"\" :relic-bonus \"\" :seed 123456789}}

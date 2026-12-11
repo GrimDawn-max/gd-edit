@@ -33,7 +33,7 @@
 
   To retire an engine: add it here under its short sha with its package, list
   it in LEGACY in the fetch script, and add a case to gd-edit.engine-update."
-  {"0eda790" {:package "com.grimdawn.itemstats"
+  {"ff3ba4f" {:package "com.grimdawn.itemstats"
               :summary "roll order measured against the game (December 2026)"}
    "97927f2" {:package "com.grimdawn.itemstats.e97927f2"
               :summary "the original engine, up to gd-edit 0.2.596"}})
@@ -43,14 +43,15 @@
 
   Must agree with PINNED_SHA in scripts/fetch-item-stats.sh -- a test checks it,
   because a change log line naming the wrong engine is worse than none."
-  "0eda790")
+  "ff3ba4f")
 
 (def same-as-current
   "Engines that roll every item in a save exactly as the current one does. A
   change log line naming one of these is as good as one naming the current
-  engine. 7ffa382 differs from 0eda790 only on fields written as zero, which
-  gd-edit drops when it reads the game database, so never on an item."
-  #{"0eda790" "7ffa382"})
+  engine. Earlier builds of the fixed engine (7ffa382, 0eda790) are not here:
+  ff3ba4f rolls some affixed items differently, so an item one of them chose a
+  seed for is looked at again."
+  #{"ff3ba4f"})
 
 (def ^:dynamic *engine*
   "The engine every roll in this namespace uses. Bound to an old engine's sha to

@@ -19,12 +19,15 @@ set -euo pipefail
 # deliberately, and re-run the test suite -- the seed search is fitted to this
 # engine's draw order, so a change here can move every rolled item value.
 #
-# 0eda790 is the fork's roll-order-fixes branch: draw order and chance/armour/
-# off-hand rules measured against in-game tooltips (1,531 values), and fields
-# written as zero ignored. Until
+# ff3ba4f is the fork's roll-order-fixes branch: draw order and chance/armour/
+# off-hand rules measured against in-game tooltips (1,531 values), fields
+# written as zero ignored, and the later fixes checked against 9,841 affixed
+# items the game built (relic energy cost, kept stun fractions, retaliation
+# with no duration, energy regeneration, affix armour, both conversion slots).
+# Until
 # upstream takes it, only the fork has this commit, which is why the fork is
 # tried first below.
-PINNED_SHA="0eda790a68723b1825af6604b9f9525c03ca303d"
+PINNED_SHA="ff3ba4ff15abf745b6e3627437ca60a35f34297a"
 
 # Tried in order. The fork is first so that a disappearance, rename or history
 # rewrite upstream cannot stop a build; upstream follows so an unforked
