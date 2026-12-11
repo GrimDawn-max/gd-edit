@@ -139,6 +139,14 @@
                           :when g]
                       g))]
     (+ (count groups)
+       ;; but an affix's cooldown reduction is one: TestTwoHand's Kaisan's
+       ;; Burning Eye with Warrior's (+4% Skill Cooldown Reduction) asks 399
+       ;; Spirit, 15 attributes, where 14 reads 397; the 34 other worn rings
+       ;; and amulets of the test characters carry none on an affix
+       (if (some #(and (= "LootRandomizer" (get % "Class"))
+                       (some-> (get % "skillCooldownReduction") double pos?))
+                 records)
+         1 0)
        (if (groups "characterTotalSpeedModifier") 2 0)
        (if (some #(some-> (get % "augmentAllLevel") double pos?) records) 1 0)
        (count (set (for [r records [k v] r
@@ -201,7 +209,15 @@
                             (catch Throwable _ nil))]))
              ;; and none at or below zero: b000_ring, of no level, asks nothing
              (remove #(or (nil? (second %)) (<= (second %) 0)))
-             (into {}))))))
+             (into {})
+             ;; a figure the record states itself is the one asked: Lokarr's
+             ;; four pieces (signs/signh...) 50 Physique where the equation
+             ;; says 15 or 22, quest_areah_woodcarving_02 800 for 650 -- all
+             ;; five such records, as the game shows them
+             (#(merge % (into {} (for [n wanted
+                                       :let [v (record (str n "Requirement"))]
+                                       :when (and (number? v) (pos? v))]
+                                   [n (long v)])))))))))
 
 (def ^:dynamic *character*
   "The character whose bonuses a skill's damage is stated for, when it is not
@@ -2522,6 +2538,62 @@
            (s/transform [s/MAP-VALS] #(into {} %)))
       (set/rename-keys {nil :main})))
 
+(defn- chance-grouped?
+  "Whether field `k` of `record` is one of the stats of its chance group
+  (\"30% Chance of:\"): its type's ...Global flag is set and the record has a
+  group chance."
+  [record k]
+  (and (string? k)
+       (some-> (record "offensiveGlobalChance") (#(maybe-resolve-v record %)) double pos?)
+       (boolean
+        (some (fn [[f x]]
+                (when (and (string? f) (str/ends-with? f "Global")
+                           (some-> (maybe-resolve-v record x) u/maybe-int (= 1)))
+                  (let [stem (subs f 0 (- (count f) (count "Global")))]
+                    (or (#{"Min" "Max" "DurationMin" "DurationMax"}
+                         (when (str/starts-with? k stem) (subs k (count stem))))
+                        (and (= k (str stem "Modifier"))
+                             (record (str stem "ModifierChance")))))))
+              record))))
+
+(def ^:dynamic ^:private *zero-hit-fallback*
+  "Whether zero-hit-fallback applies; a blueprint's crafted item binds it off."
+  true)
+
+(defn- zero-hit-fallback
+  "A skill's flat hit damage whose entry at its level is 0 reads the next level
+  that has one. Titan's Might (d005_shoulder, level 1 of [0 30] Physical) shows
+  231 Physical on TestRolls2, 30 raised; the c024 set's Fire Spread (level 1
+  of [0 180]) 1384, 180 raised -- on all 12 test characters, while its Fire
+  (55 of [55 220]) is the first entry's. Only flat hits: the zero first entries
+  of damage over time, leech, duration and percentage fields (Bane of
+  Nuram'Siin's [0 300] Frostburn, Great Tide's [0 200] Internal Trauma) stay
+  hidden in game. Only the granted skill's own record: Curse of Burrwitch's
+  debuff ([0 0 80] Chaos, c003_gun2h) says nothing. And not on a blueprint:
+  the Flame Keeper's Jacket's shows Fire Spread without the 1384 Physical
+  the jacket itself shows."
+  [record recursion-blocks]
+  (let [lvl (record "itemSkillLevel")]
+    (if-not (and *zero-hit-fallback*
+                 (integer? lvl)
+                 (recursion-blocks :item-skill)
+                 (not (recursion-blocks :buff-skill))
+                 (str/starts-with? (str (record "Class")) "Skill"))
+      record
+      (reduce
+       (fn [r t]
+         (let [lo-k (str "offensive" t "Min") hi-k (str "offensive" t "Max")
+               lo (r lo-k)]
+           (if-not (and (vector? lo) (let [x (maybe-choose-by-skill-level r lo)] (and (number? x) (zero? x))))
+             r
+             (if-let [j (first (filter #(let [x (nth lo %)] (and (number? x) (pos? x)))
+                                       (range (max 0 (min lvl (dec (count lo)))) (count lo))))]
+               (cond-> (assoc r lo-k (nth lo j))
+                 (vector? (r hi-k)) (assoc hi-k (nth (r hi-k) (min j (dec (count (r hi-k)))))))
+               r))))
+       record
+       ["Physical" "Pierce" "Fire" "Cold" "Lightning" "Poison" "Life" "Aether" "Chaos" "Elemental"]))))
+
 (defn- calc-item-skill-level
   [record]
   (when (and (not (record "itemSkillLevel"))
@@ -2669,6 +2741,7 @@
                     (some-> (n "skillProjectileNumber") (#(and (number? %) (> % 1.0))))
                     (assoc record "projectileLaunchNumber" (record "skillProjectileNumber"))
                     :else record))
+         record (zero-hit-fallback record recursion-blocks)
          sub-records (split-subrecords record)
          record (sub-records :main)
          sub-records (-> sub-records
@@ -2712,7 +2785,13 @@
                                                  :when (not (and (= k "offensiveGlobalChance")
                                                                  (empty? recursion-blocks)
                                                                  (some #(= "offensiveGlobalChance" (first %)) *inline-procs*)))]
-                                             [[(rank k) 0 k] [k v]])
+                                             ;; a chance group's stats straight
+                                             ;; under its "30% Chance of:", in
+                                             ;; their own order (c012_axe2h's
+                                             ;; DoTs above its flat Elemental)
+                                             (if (chance-grouped? record k)
+                                               [[(+ (rank "offensiveGlobalChance") 0.25) (rank k) k] [k v]]
+                                               [[(rank k) 0 k] [k v]]))
                                            (for [[i [k base? lines]] (map-indexed vector (when (empty? recursion-blocks) *inline-procs*))]
                                              [[(rank k) (if base? -1 1) (str i)] [::lines lines]])
                                            ;; after the conversions, before the attributes
@@ -2992,6 +3071,15 @@
                 (binding [*stat-ranges* nil]
                   (effect-kv->string record [key (get record key)]))))]))))
 
+;; A stat in a chance group is stated bare: none of the 208 lines under a
+;; "30% Chance of:" in 21,662 game-built tooltips has a range beside it
+;; (c012_axe2h's Burn, Frostburn and Electrocute, which roll).
+(defn- drop-grouped-ranges
+  [record ranges]
+  (if-not (some #(chance-grouped? record %) (keys ranges))
+    ranges
+    (into {} (remove (fn [[k _]] (chance-grouped? record k)) ranges))))
+
 (defn- plain-item-summary
   [item]
 
@@ -3023,10 +3111,12 @@
    ;; contribute to rolls as one number, and the base's own range is narrower
    ;; than the value that sits beside it
    (binding [*stat-ranges* (when-not unrolled?
-                             (merge (seed-search/item-stat-ranges item)
-                                    (item-stats/modifier-ranges item)
-                                    (item-stats/stated-ranges item)
-                                    (:conversion-ranges shown)))
+                             (drop-grouped-ranges
+                              base-record
+                              (merge (seed-search/item-stat-ranges item)
+                                     (item-stats/modifier-ranges item)
+                                     (item-stats/stated-ranges item)
+                                     (:conversion-ranges shown))))
              *pet-bonus* (when-not unrolled?
                            (item-stats/pet-bonus (dbu/record-by-name (:basename item)) item))]
     ;; Realized inside the binding: the summary is a lazy sequence, and a
@@ -3177,8 +3267,12 @@
            ;; recursion-blocks keeps those ranges for the bonus's own fields;
            ;; anything nested inside it recurses with a non-empty one and loses
            ;; them, which is what we want.
+           ;; The item's own rolled pet bonus is the item's: bound here it was
+           ;; printed a second time under the bonus (TestCabal's Hysteria,
+           ;; b105_relic, "+33% to All Damage, +7% Health" once in game).
            (indent-all
-                (binding [*stat-ranges* (:ranges cb)]
+                (binding [*stat-ranges* (:ranges cb)
+                          *pet-bonus* nil]
                   (doall (effect-summary (merge bonus (:values cb)) #{}))))]))
 
       (when-let [augment (dbu/record-by-name (:augment-name item))]
@@ -3214,10 +3308,13 @@
       ""
       ;; An affix can demand a higher level than its item -- a level 20 gun
       ;; with a level 55 suffix needs level 55 -- and the game asks for the
-      ;; highest of them.
+      ;; highest of them. So can what is fitted to it: Azrakaa's Sands (84)
+      ;; with a Rotgut Venom augment (90) reads 90, as do six more worn items
+      ;; on the test characters with a level 90 augment or a higher component.
       (when-let [level-req (->> (cons base-record
                                       (keep #(some-> (get item %) not-empty str dbu/record-by-name)
-                                            [:prefix-name :suffix-name :modifier-name]))
+                                            [:prefix-name :suffix-name :modifier-name
+                                             :relic-name :augment-name]))
                                 (keep #(get % "levelRequirement"))
                                 (filter number?)
                                 (#(when (seq %) (apply max %))))]
@@ -3272,11 +3369,13 @@
                               [])
                       (map (fn [[nm q]] (format "%s (%d)" nm q))))
         crafted-lines (when (and crafted (not= "ItemArtifactFormula" (get crafted "Class")))
-                        (->> (plain-item-summary
-                              (assoc item :basename crafted-name :seed 0 :stack-count 1
-                                     :prefix-name "" :suffix-name "" :modifier-name "" :transmute-name ""
-                                     :relic-name "" :relic-bonus "" :relic-seed 0 :augment-name ""
-                                     :augment-seed 0 :ascended-name ""))
+                        (->> (binding [*zero-hit-fallback* false]
+                               (doall
+                                (plain-item-summary
+                                 (assoc item :basename crafted-name :seed 0 :stack-count 1
+                                        :prefix-name "" :suffix-name "" :modifier-name "" :transmute-name ""
+                                        :relic-name "" :relic-bonus "" :relic-seed 0 :augment-name ""
+                                        :augment-seed 0 :ascended-name ""))))
                              (remove #(str/starts-with? (str %) "Item Level:"))))
         ;; the random line goes after the stats: before a set, or the requirements
         [stats more] (split-with #(not (re-find #"^(Required |\u001b\[33m.* \(\d+ pieces\))" (str %)))
