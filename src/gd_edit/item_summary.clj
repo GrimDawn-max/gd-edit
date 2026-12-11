@@ -615,7 +615,17 @@
 
 (defn lookup-and-resolve-
   [record fieldname]
-  (maybe-resolve-v record (record fieldname)))
+  (let [v (record fieldname)
+        min-v (when (and (vector? v) (seq v) (string? fieldname) (str/ends-with? fieldname "Max"))
+                (record (str (subs fieldname 0 (- (count fieldname) 3)) "Min")))]
+    (if (number? min-v)
+      ;; a Max with ranks under a Min without is read at its first rank, as
+      ;; the game does: Spark of Ultos (level 2, 200 Energy Reserved, +120%
+      ;; Lightning) states "1-633 Lightning Retaliation" on TestArcane, its
+      ;; Max [487 750] at the first, and Aether Conduit's [132 140] reads
+      ;; 15-1997, Bloody Pox's [14 16] 6-14%
+      (first v)
+      (maybe-resolve-v record v))))
 
 (defn lookup-and-resolve
   [record fieldname]
@@ -1621,11 +1631,23 @@
      (when (= k "retaliationDamagePct")
        (when (number? v)
          (str (yellow (str (n->str v) "%")) " of Retaliation Damage added to Attack"
-              (when-let [[lo hi] (if-let [parts (and (string? (get record "conversionInType"))
-                                                     (:retaliation-parts *skill-damage*))]
-                                   (character-stats/retaliation-range
-                                    parts [(get record "conversionInType") (get record "conversionOutType")
-                                           (lookup-and-resolve- record "conversionPercentage")])
+              (when-let [[lo hi] (if-let [parts (:retaliation-parts *skill-damage*)]
+                                   ;; the skill's own retaliation bonuses raise
+                                   ;; the figure, as they do its flat retaliation:
+                                   ;; Arcane Aura's +120% All Retaliation (Aura of
+                                   ;; Censure, d111_medal) makes TestRetal's 3%
+                                   ;; 4829 - 5245, not the 4553 - 4944 of its
+                                   ;; retaliation alone
+                                   (let [counted? (contains? (:counted *skill-damage*) (:recordname record))
+                                         all (if counted? 0.0 (or (num "retaliationTotalDamageModifier") 0.0))
+                                         parts (update parts :parts
+                                                       (fn [ps] (into {} (for [[t [lo hi f]] ps]
+                                                                           [t [lo hi (+ f (/ (+ all (if counted? 0.0 (or (num (str "retaliation" t "Modifier")) 0.0)))
+                                                                                             100.0))]]))))]
+                                     (character-stats/retaliation-range
+                                      parts (when (string? (get record "conversionInType"))
+                                              [(get record "conversionInType") (get record "conversionOutType")
+                                               (lookup-and-resolve- record "conversionPercentage")])))
                                    (:retaliation *skill-damage*))]
                 (when (pos? hi)
                   (format " (%d - %d)" (Math/round (* lo (/ (double v) 100.0)))
@@ -1897,7 +1919,7 @@
                      ;; 12540 over 5 seconds on TestRolls2 (+280% All
                      ;; Retaliation), and likewise the 5 other items' (334 a
                      ;; second 6345, Internal Trauma 442 a second 8400)
-                     rf (when (= who "retaliation") (get-in *skill-damage* [:retaliation-factors t]))
+                     rf (when (= who "retaliation") (get-in *skill-damage* [:retaliation-factors (str "Slow" t)]))
                      scale #(cond (= who "offensive") (skill-scaled record t % true)
                                   (and rf (number? %)) (double (Math/round (* (double %) rf (+ 1.0 1e-7))))
                                   :else %)
@@ -1982,7 +2004,14 @@
          (if (= part "Max")
            :skip
            (when (number? v)
-             (let [f (get-in *skill-damage* [:retaliation-factors t])
+             (let [fs (:retaliation-factors *skill-damage*)
+                   ;; Elemental is stated at the strongest of Fire, Cold and
+                   ;; Lightning: Turrion's Reprisal's Mirror of Ereoctes holds
+                   ;; 500 with +400% and reads 4150 on TestRetal2H, a third of
+                   ;; 500 x (Lightning's 20.9 + 4), not of Elemental's 16.9
+                   f (if (and (= t "Elemental") fs)
+                       (max (get fs "Fire" 1.0) (get fs "Cold" 1.0) (get fs "Lightning" 1.0) (get fs t 1.0))
+                       (get fs t))
                    ;; the skill's own retaliation bonuses count as well, as a
                    ;; skill's damage bonuses do: Blade-Ward Tincture's 600
                    ;; Physical with its own +150% reads 3180 on TestRolls2

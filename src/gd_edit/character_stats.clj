@@ -231,6 +231,9 @@
 (def ^:private retaliation-types
   ["Physical" "Pierce" "Fire" "Cold" "Lightning" "Poison" "Life" "Aether" "Chaos" "Elemental"])
 
+(def ^:private slow-retaliation-types
+  ["Physical" "Bleeding" "Fire" "Cold" "Lightning" "Poison" "Life"])
+
 (defn- collect-weighted
   "`fields` of one source, a bonus the source has only a chance of
   (<field>Chance) counted at that chance -- what a granted skill's tooltip
@@ -300,7 +303,7 @@
   Physical to Fire puts 97 of its 341 Physical Retaliation at the +747% of
   Fire, not the +787% of Physical, and its 4% reads 761 - 786 as in game
   (sheet: Fire 16862 - 17480, Physical 2167). So does a skill's own
-  conversion, `skill-conv` [from to pct], on top: Righteous Fervor's modifier
+  conversion, `skill-conv` [from to pct], ahead of the character's: Righteous Fervor's modifier
   on Blacksteel Gauntlets (100% Fire to Physical) states TestRetal's 4% as
   6111 - 6632, its Fire Retaliation at the +1836% of Physical, not the +1576%
   of Fire -- the 6071 - 6592 of every other 4% on that character."
@@ -312,12 +315,26 @@
         ;; Physical Retaliation Elemental, and its 4% reads 6597 - 13846 in
         ;; game, 233 more a whole than at the 16.9 of Elemental alone -- the
         ;; 18.23 of Fire 16.9, Cold 16.9 and Lightning 20.9
-        factor (fn [t] (if (= t "Elemental")
-                         (/ (reduce + (map #(nth (get parts % [0 0 1.0]) 2) ["Fire" "Cold" "Lightning"])) 3.0)
-                         (nth (get parts t [0 0 1.0]) 2)))
-        end (fn [i] (let [amounts (-> (into {} (for [[t v] parts] [t (nth v i)]))
-                                      (convert conversions)
-                                      (cond-> skill (convert skill)))]
+        ;; in single precision, as the game holds it: TestArcane's 450 Fire
+        ;; at +30% is 584.99997, and its 20% of 617.5 reads 123, not 124
+        factor (fn [t] (f32 (if (= t "Elemental")
+                              (/ (reduce + (map #(nth (get parts % [0 0 1.0]) 2) ["Fire" "Cold" "Lightning"])) 3.0)
+                              (nth (get parts t [0 0 1.0]) 2))))
+        ;; The skill's conversion comes first, and what it moves is not
+        ;; converted again by the character's: Righteous Fervor's 100% Fire
+        ;; to Physical on Blacksteel Gauntlets reads 6605 - 13854 at 4% on
+        ;; TestRetal2H, its 249 Fire at the 17.71 of Physical, though the
+        ;; character turns all its own Physical into Lightning and Elemental;
+        ;; and Blitz's 100% Physical to Cold on Ulgrim's medal states 58228 -
+        ;; 123469 at 36%, the 911 Physical at Cold's 16.9
+        end (fn [i] (let [raw (into {} (for [[t v] parts] [t (nth v i)]))
+                          moved (if skill
+                                  (let [[[from outs]] (seq skill)
+                                        x (get raw from 0.0)]
+                                    {:left (assoc raw from (* x (- 1.0 (reduce + 0.0 (vals outs)))))
+                                     :out (into {} (for [[o f] outs] [o (* x f)]))})
+                                  {:left raw :out {}})
+                          amounts (merge-with + (convert (:left moved) conversions) (:out moved))]
                       (reduce + 0.0 (for [[t x] amounts]
                                       (* x (factor t))))))]
     [(end 0) (end 1)]))
@@ -329,11 +346,19 @@
   TestSkillDmg."
   [character]
   (let [fields (vec (concat (for [t retaliation-types] (str "retaliation" t "Modifier"))
+                            (for [t slow-retaliation-types] (str "retaliationSlow" t "Modifier"))
                             ["retaliationTotalDamageModifier"]))
         total (chance-weighted-totals character fields)
         all (double (get total "retaliationTotalDamageModifier" 0.0))]
-    (into {} (for [t retaliation-types]
-               [t (+ 1.0 (/ (+ all (double (get total (str "retaliation" t "Modifier") 0.0))) 100.0))]))))
+    (merge
+     (into {} (for [t retaliation-types]
+                [t (+ 1.0 (/ (+ all (double (get total (str "retaliation" t "Modifier") 0.0))) 100.0))]))
+     ;; retaliation over time, keyed "Slow<type>", is not raised by the flat
+     ;; type's bonus: Golemborn's 442 Internal Trauma a second on Ulgrim's
+     ;; Treads reads 38310 over 5 seconds on TestRetal, All Retaliation's
+     ;; 17.334 and not the 19.934 of its Physical Retaliation
+     (into {} (for [t slow-retaliation-types]
+                [(str "Slow" t) (+ 1.0 (/ (+ all (double (get total (str "retaliationSlow" t "Modifier") 0.0))) 100.0))])))))
 
 (declare conversions)
 
