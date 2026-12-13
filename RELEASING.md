@@ -153,6 +153,24 @@ startup and compares the tag against its own version, so the tag must be
 `v<major>.<minor>.<patch>` and must sort correctly. It only reports and links —
 nothing downloads or installs itself.
 
+### Only the newest release keeps its downloads
+
+Once the new release is up, take the zips off the previous one, so the only
+build anyone (or any bot) can download is the current one. The release page,
+its notes and its tag stay. Older builds are unaffected: their update check
+asks for `releases/latest`, which always names the newest release.
+
+Deleting an asset deletes its download count, so record the counts first:
+
+```
+gh api repos/GrimDawn-max/gd-edit/releases --paginate \
+  -q '.[]|.tag_name as $t|.assets[]|"\($t),\(.name),\(.download_count)"'
+gh release delete-asset v<previous> <asset-name> --repo GrimDawn-max/gd-edit --yes
+```
+
+GitHub's automatic "Source code" archives can't be removed without deleting
+the tag; they hold only the source, which needs building.
+
 ### The notes need a "What's new" section
 
 Give the release body a heading that begins **What's new**, and list what the
