@@ -1063,6 +1063,27 @@
                   v)]
           (if (and charge (number? v)) (* (double v) charge) v))))))
 
+(defn- own-bonus-with-all-again
+  "own-bonus-fn, with the skill's own \"+N% to All Damage\" counted a second
+  time, as the record holds it -- whatever its chance or charge, and whether
+  or not the skill is already in the character's totals. The game's quirk
+  since 1.3.1.2: Watcher's Aim's +110% to All Damage makes its 70 Physical 692
+  on TestRolls2 where once counting gives the 615 it stated on 1.3.1.0;
+  Touch of Chaos's 40% Chance of +320% states its 33-135 Chaos 1107-4530 (+128%
+  weighted, then +320% in full); Beronath's Fury's +60% at its top charge of
+  110% makes 12 Physical 107 (66 + 60). Only All Damage is doubled: the
+  Fury's own +60% Elemental is counted once, and its 33 Elemental reads 123."
+  [record]
+  (let [own (own-bonus-fn record)
+        all (lookup-and-resolve record "offensiveTotalDamageModifier")]
+    (if (and (number? all) (not (zero? (double all))))
+      (fn [f]
+        (let [v (own f)]
+          (if (= f "offensiveTotalDamageModifier")
+            (+ (if (number? v) (double v) 0.0) (double all))
+            v)))
+      own)))
+
 (defn- skill-scaled
   "`v`, a skill's damage of type `t`, as the game states it for the loaded
   character; `v` itself when no character is loaded or the type is not one
@@ -1081,7 +1102,7 @@
                    ;; -- but only one the character carries: Harbinger's Grasp, not
                    ;; worn, adds its passive's +52% Chaos to its own 10-28 Chaos,
                    ;; 296-829 in game where leaving it out gives 291-814
-                   (own-bonus-fn record)
+                   (own-bonus-with-all-again record)
                    t dot? v))]
     ;; "Total Damage Modified by 28%" (offensiveDamageMultModifier) on the
     ;; skill multiplies its damage by 1.28 -- twice, in the game's figures:
@@ -2164,10 +2185,19 @@
                    ;; (+280% All Retaliation), Stoneguard's 1400 with +250%
                    ;; 8820. Elemental is stated as a third, as its damage is:
                    ;; Ultos' Shield's 500 with +400% reads 1300.
-                   own (when (and f (not (contains? (:counted *skill-damage*) (:recordname record))))
-                         (reduce + 0.0 (for [x [(str "retaliation" t "Modifier") "retaliationTotalDamageModifier"]
-                                             :let [n (num x)] :when n]
-                                         n)))
+                   ;; and, since 1.3.1.2, its All Retaliation Damage a second
+                   ;; time, as a skill's All Damage is (own-bonus-with-all-again):
+                   ;; Ultos' Shield's Mirror of Ereoctes now reads 1967, 500 x
+                   ;; (3.8 + 4 + 4) / 3; Avenger of Cairn's 220-320 Physical with
+                   ;; +40% 1012-1472; Word of Renewal's 1800 Lightning with +200%
+                   ;; 14040 on TestRolls2
+                   own (when f
+                         (+ (if (contains? (:counted *skill-damage*) (:recordname record))
+                              0.0
+                              (reduce + 0.0 (for [x [(str "retaliation" t "Modifier") "retaliationTotalDamageModifier"]
+                                                  :let [n (num x)] :when n]
+                                              n)))
+                            (double (or (num "retaliationTotalDamageModifier") 0.0))))
                    f (when f (cond-> (+ f (/ (or own 0.0) 100.0)) (= t "Elemental") (/ 3.0)))
                    ;; a half rounds up, as for a skill's damage (skill-scaled):
                    ;; TestLow64's Faceguard of Justice states 750-1550 Fire at
@@ -3156,10 +3186,14 @@
   Damage in game), not the level its own requirement of 5 would give. An
   affix with no equation takes the base item's level, as before."
   [affix base-record item-skill-level]
-  (let [own (when (and (affix "itemSkillLevelEq") (base-record "itemLevel"))
+  ;; on an item with no level of its own -- a transmute, an enemy's gear --
+  ;; the game takes the level as 0: Ch'thon's Divine Chains with \"of Battle
+  ;; Fury\" (itemLevel/4+1) restore \"8% + 200 Health\", the skill's level 1,
+  ;; not the level 9 of the affix's own requirement of 34
+  (let [own (when (affix "itemSkillLevelEq")
               (calc-item-skill-level (-> affix
                                          (dissoc "levelRequirement")
-                                         (assoc "itemLevel" (base-record "itemLevel")))))
+                                         (assoc "itemLevel" (or (base-record "itemLevel") 0)))))
         lvl (or own item-skill-level)]
     (cond-> affix lvl (assoc "itemSkillLevel" lvl))))
 
