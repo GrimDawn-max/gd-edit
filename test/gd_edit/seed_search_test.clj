@@ -138,7 +138,11 @@
 
   The completion bonus model was derived from Mogdrogen's Ardor and then used to
   predict Aurora's three values before they were looked at; all four matched.
-  These guard that result."
+  These guard that result.
+
+  Re-read on 1.3.1.2 (gdstatdump's build-to-order dump of both relics at these
+  seeds): Aurora lost its Health there, and with it the first draw, so every
+  later stat moved. The completion bonuses roll on their own stream and did not."
   [{:name "Mogdrogen's Ardor"
     :record "records/items/gearrelic/d113_relic.dbr" :seed 20971700
     :stats {"characterLife" 540.0}
@@ -146,8 +150,8 @@
     :bonus-stats {"defensivePetrify" 26.0}}
    {:name "Aurora"
     :record "records/items/gearrelic/d304_relic.dbr" :seed 1463417571
-    :stats {"characterLife" 579.0 "defensivePhysical" 5.0
-            "defensiveChaos" 28.0 "defensiveBleeding" 21.0}
+    :stats {"characterManaRegen" 4.0 "defensivePhysical" 5.0
+            "defensiveChaos" 27.0 "defensiveBleeding" 28.0}
     :bonus "records/items/lootaffixes/completionrelics/ac07a_phycunspi.dbr"
     :bonus-stats {"characterStrengthModifier" 4.0
                   "characterDexterityModifier" 3.0
@@ -183,18 +187,18 @@
     (do @loaded
         (testing "Mogdrogen's Ardor -- Bonus to All Pets"
           ;; Rolls from the item's seed on a stream of its own, which the engine
-          ;; implements directly. Values read off the game's tooltip.
+          ;; implements directly. Values read off the game's tooltip (1.3.1.2,
+          ;; where the pet bonus became All Damage and Defensive Ability).
           (let [rec (record-named "records/items/gearrelic/d113_relic.dbr")
                 pb (item-stats/pet-bonus rec {:basename (:recordname rec) :seed 20971700})]
             (is (some? pb) "no pet bonus computed")
-            (doseq [[field want] {"offensiveTotalDamageModifier" 103.0
-                                  "defensiveAether" 41.0
-                                  "defensiveChaos" 45.0}]
+            (doseq [[field want] {"offensiveTotalDamageModifier" 87.0
+                                  "characterDefensiveAbilityModifier" 5.0}]
               (is (== want (double (get (:values pb) field -1.0)))
                   (format "pet bonus / %s: game says %s" field want)))
             (testing "and its ranges match the brackets the game prints"
               (is (= [80.0 120.0] (get (:ranges pb) "offensiveTotalDamageModifier")))
-              (is (= [32.0 48.0] (get (:ranges pb) "defensiveAether")))))))))
+              (is (= [5.0 7.0] (get (:ranges pb) "characterDefensiveAbilityModifier")))))))))
 
 (deftest fitted-plan-predicts-the-engine
   (if-not @db-available?
