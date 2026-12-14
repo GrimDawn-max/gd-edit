@@ -1154,8 +1154,12 @@
       ;; If a `k` can be located in the effect-string-map, we can easily turn this
       ;; `kv` pair into a string
       ;; a pet modifier's weapon damage is the pet's too: Summon Familiar "3%
-      ;; Pet Basic Attack Damage" (b102a_blunt), 6 of 6 pet modifiers
-      (if-let [msg (cond (and (or *pet-ability?* *pet-modifier?*) (= k "weaponDamagePct"))
+      ;; Pet Basic Attack Damage" (b102a_blunt), 6 of 6 pet modifiers -- each
+      ;; marked isPetBonusScaling. One without the mark is plain weapon damage:
+      ;; the Channeling Orb's Summon Familiar reads "6% Weapon Damage" (c012_focus)
+      (if-let [msg (cond (and (= k "weaponDamagePct")
+                              (or *pet-ability?*
+                                  (and *pet-modifier?* (some-> (record "isPetBonusScaling") u/maybe-int (= 1)))))
                          ["%s Pet Basic Attack Damage" [:percentage]]
                          ;; "+1 Summon", "+2 Summons"
                          (and (= k "petBurstSpawn") (number? v) (> (double v) 1.0))
@@ -3263,11 +3267,11 @@
   [procs]
   (let [{global true single false} (group-by #(boolean (:global? %)) procs)]
     (concat
-     (for [{:keys [key record ranges chance from-base?]} single
+     (for [{:keys [key record ranges chance from-base? plain?]} single
            :let [line (binding [*stat-ranges* ranges]
                         (effect-kv->string record [key (get record key)]))]
            :when line]
-       [key from-base? [(if (str/includes? (str/replace (str line) #"\u001b\[[0-9;]*m" "") "Chance")
+       [key from-base? [(if (or plain? (str/includes? (str/replace (str line) #"\u001b\[[0-9;]*m" "") "Chance"))
                line
                (str (percentage (u/maybe-int chance)) " Chance of " line))]])
      (for [[chance ps] (group-by :chance global)]

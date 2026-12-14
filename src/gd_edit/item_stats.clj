@@ -578,6 +578,23 @@
                                                       (not (plain-fields k)))]
                                        [k (double v)]))))
           merged (merge-with + merged unrolled)
+          ;; beside a chance of the same stat, the game does not add an
+          ;; affix's fixed value to the base's plain line but states it on a
+          ;; line of its own, below: the Void Tear of the Gildam Arcanum
+          ;; (c302_focus) with a Soldier prefix's 4% (too small to jitter)
+          ;; reads \"+19% Skill Cooldown Reduction\", \"+4% Skill Cooldown
+          ;; Reduction\", then its 2% Chance of +83% -- the only such item of
+          ;; 21,894 game-built. The engine rolls the two as one value.
+          apart (into {} (for [{f :field} procs
+                               :when (and (number? (get merged f)) (num-field (ffirst (sources item)) f))
+                               :let [vs (for [[r pct] (rest (sources item))
+                                              :let [v (num-field r f)]
+                                              :when (and v (not (num-field r (str f "Chance")))
+                                                         (zero? (long (* v pct 0.01))))]
+                                          v)]
+                               :when (seq vs)]
+                           [f (reduce + vs)]))
+          merged (merge-with - merged apart)
           ;; energy regeneration is stated to a tenth however whole its base:
           ;; Sahdina's amulet (a base of 3) reads +3.9 with an affix, b009c's
           ;; chest +8.2, and a sum of tenths is not left as 3.9000000000000004
@@ -602,8 +619,11 @@
                                            [(double (Math/round ^double (first r)))
                                             (double (Math/round ^double (second r)))]]))
                                       convs)))
-        (seq procs)
-        (assoc :procs (mapv #(proc-line item sp %) procs))))
+        (or (seq procs) (seq apart))
+        (assoc :procs (into (vec (for [k (keys apart)]
+                                   {:key k :record {k (get apart k)} :plain? true
+                                    :from-base? false :global? false :ranges {}}))
+                            (map #(proc-line item sp %) procs)))))
     record))
 
 ;; ------------------------------------------------------- stated ranges
