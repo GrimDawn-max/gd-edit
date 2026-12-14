@@ -113,11 +113,29 @@ Game build
     data fingerprint:      25fd5fac8398980e  (4 database files)
 
     store:                 GOG
-    build id:              60122608161600323
-    actually:              1.3.1.1_b
+    build id:              60225340080400043
+    actually:              1.3.1.2
+
+    installed from
+        Grim Dawn                            1.3.1.2
+        Ashes of Malmouth                    1.3.0.8
+        Forgotten Gods                       1.3.0.8
+        ...
+
+    2 of these are older than the game itself (1.3.1.2).
+    GOG's offline installers update each product separately. Download
+    and reinstall the ones in red over the game, or item stats and
+    records from them will be out of date -- in game and in gd-edit.
 
     Quote the fingerprint when reporting anything that depends on game data.
 ```
+
+On GOG it lists every product installed beside the game — each expansion,
+Crucible and the Loyalist packs — with the build it was installed from, and
+warns when any is older than the game. GOG Galaxy updates them all together.
+GOG's offline installers don't: patching only the game leaves every
+expansion's data on its old build, and its items and records stay out of date
+in the game and in gd-edit until each one is reinstalled from its own download.
 
 No paths are printed, so the output is safe to paste into a report as it stands.
 

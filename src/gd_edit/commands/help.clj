@@ -512,6 +512,12 @@
                "names it. Steam publishes no equivalent, so a Steam install shows"
                "the id alone. Neither lookup is needed for the fingerprint."
                ""
+               "On GOG it also lists every product installed -- the game, each"
+               "expansion, Crucible and the Loyalist packs -- with the build each"
+               "came from, and warns when any is older than the game. GOG Galaxy"
+               "updates them together; GOG's offline installers do not, so"
+               "patching only the game leaves every expansion's data behind."
+               ""
                "Reads those files and nothing else. It never touches a save, and"
                "prints no paths, so the output is safe to paste into a report."])]
    ["swap-variant" "Swap the item out for one of its variants"

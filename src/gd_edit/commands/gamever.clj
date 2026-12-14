@@ -49,22 +49,31 @@
           (some (fn [l] (second (re-find #"Version:\s*(v[0-9.]+)" l)))
                 (take 40 (line-seq r))))))))
 
-(defn- gog-build
-  "The GOG build id for the base game, or nil.
+(defn- gog-products
+  "Every GOG product installed beside the game, base game first, or nil.
 
-  A GOG install drops one `goggame-<id>.info` per product -- the base game and
-  every DLC. Only the base game's moves when the game is patched, and it names
-  itself by having `gameId` equal to `rootGameId`."
+  A GOG install drops one `goggame-<id>.info` per product: the base game, each
+  expansion, Crucible and the Loyalist packs. Each records the build it was
+  installed from, and the base game names itself by having `gameId` equal to
+  `rootGameId`.
+
+  With GOG Galaxy they all move together. With GOG's offline installers they do
+  not: the base game's patch leaves every expansion on the build it came from,
+  and each must be reinstalled from its own download. An install patched only at
+  the base then runs new base data beside old expansion data, which no version
+  number shows -- hence every product is read, not just the base."
   [game-dir]
   (when game-dir
-    (->> (.listFiles (io/file game-dir))
-         (filter #(re-matches #"goggame-\d+\.info" (.getName ^java.io.File %)))
-         (keep (fn [f]
-                 (u/swallow-exceptions
-                  (let [m (json/read-str (slurp f))]
-                    (when (= (get m "gameId") (get m "rootGameId"))
-                      {:build (get m "buildId") :name (get m "name")})))))
-         first)))
+    (let [ps (->> (.listFiles (io/file game-dir))
+                  (filter #(re-matches #"goggame-\d+\.info" (.getName ^java.io.File %)))
+                  (keep (fn [f]
+                          (u/swallow-exceptions
+                           (let [m (json/read-str (slurp f))]
+                             {:build (str (get m "buildId"))
+                              :name (get m "name")
+                              :base? (= (get m "gameId") (get m "rootGameId"))}))))
+                  (sort-by (juxt (complement :base?) :name)))]
+      (when (some :base? ps) ps))))
 
 (defn- steam-build
   "The Steam build id for Grim Dawn, or nil.
@@ -106,27 +115,27 @@
 
 (def ^:private gog-product-id "1449651388")
 
-(defn- gog-version-name
-  "The name GOG gives `build-id`, such as \"1.3.1.1_b\", or nil.
+(defn- gog-version-names
+  "GOG's names for the base game's builds, {build-id \"1.3.1.1_b\"}, or nil.
 
   The letter that distinguishes a hotfix exists only in the store's packaging,
   so resolving it means asking the store. GOG publishes its build list without
   authentication; Steam has no equivalent, so a Steam install can show its build
-  id and nothing more.
+  id and nothing more. Expansions have no build list of their own: their info
+  files carry the base game's build id from when they were installed, so this
+  one list names them too.
 
-  Never throws and never blocks for long: this is a convenience on top of the id,
-  which is already enough to tell two installs apart."
-  [build-id]
-  (when build-id
-    (u/swallow-exceptions
-     (some (fn [os]
-             (let [body (su/fetch-url (str "https://content-system.gog.com/products/"
-                                           gog-product-id "/os/" os "/builds?generation=2"))]
-               (some (fn [b]
-                       (when (= (str (get b "build_id")) (str build-id))
-                         (get b "version_name")))
-                     (get (json/read-str body) "items"))))
-           ["windows" "osx" "linux"]))))
+  Never throws and never blocks for long: this is a convenience on top of the
+  ids, which are already enough to tell two installs apart."
+  []
+  (u/swallow-exceptions
+   (some (fn [os]
+           (let [body (su/fetch-url (str "https://content-system.gog.com/products/"
+                                         gog-product-id "/os/" os "/builds?generation=2"))
+                 m (into {} (map (fn [b] [(str (get b "build_id")) (get b "version_name")]))
+                         (get (json/read-str body) "items"))]
+             (not-empty m)))
+         ["windows" "osx" "linux"])))
 
 (defn- print-pair [label value]
   (u/print-indent 1)
@@ -137,7 +146,8 @@
 
   (let [game-dir (dirs/get-game-dir)
         save-dir (first (dirs/get-save-dir-search-list))
-        gog (gog-build game-dir)
+        gog-all (gog-products game-dir)
+        gog (first (filter :base? gog-all))
         steam (steam-build)]
 
     (u/print-line (green "Game build"))
@@ -154,14 +164,38 @@
     (u/newline-)
     (cond
       gog
-      (do (print-pair "store" "GOG")
-          (print-pair "build id" (:build gog))
-          ;; the only place the hotfix letter exists
-          (if-let [n (gog-version-name (:build gog))]
-            (print-pair "actually" n)
-            (do (u/print-indent 1)
-                (u/print-line "actually:              "
-                              (yellow "unresolved -- GOG unreachable, or the build is not listed")))))
+      (let [names (gog-version-names)
+            label (fn [b] (or (get names b) (str "build " b)))
+            behind (remove #(or (:base? %) (= (:build %) (:build gog))) gog-all)]
+        (print-pair "store" "GOG")
+        (print-pair "build id" (:build gog))
+        ;; the only place the hotfix letter exists
+        (if-let [n (get names (:build gog))]
+          (print-pair "actually" n)
+          (do (u/print-indent 1)
+              (u/print-line "actually:              "
+                            (yellow "unresolved -- GOG unreachable, or the build is not listed"))))
+        (when (> (count gog-all) 1)
+          (u/newline-)
+          (u/print-indent 1)
+          (u/print-line "installed from")
+          (doseq [p gog-all]
+            (u/print-indent 2)
+            (u/print-line (format "%-36s %s" (str/replace (str (:name p)) #"^Grim Dawn - " "")
+                                  (if (= (:build p) (:build gog))
+                                    (green (label (:build p)))
+                                    (red (label (:build p))))))))
+        (when (seq behind)
+          (u/newline-)
+          (u/print-indent 1)
+          (u/print-line (red (str (count behind) " of these are older than the game itself ("
+                                  (label (:build gog)) ").")))
+          (u/print-indent 1)
+          (u/print-line "GOG's offline installers update each product separately. Download")
+          (u/print-indent 1)
+          (u/print-line "and reinstall the ones in red over the game, or item stats and")
+          (u/print-indent 1)
+          (u/print-line "records from them will be out of date -- in game and in gd-edit.")))
 
       steam
       (do (print-pair "store" "Steam")
